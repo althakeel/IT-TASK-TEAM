@@ -3,10 +3,13 @@
 import { useMemo, useState } from "react";
 import type { Card, List, Membership, TimeLog } from "@shared/types";
 import { Avatar, cx } from "@/components/ui";
-import { formatDue, formatMinutes, formatWhen, isOverdue } from "@/lib/format";
+import { dueTimestamp, formatDue, formatMinutes, formatWhen, isOverdue } from "@/lib/format";
 import { cardCompletion } from "@/lib/completion";
 
-/** Employee rating out of 10: half average task completion %, half on-time %. */
+/**
+ * Employee rating out of 10: half average task completion %, half "completed on time" %
+ * (tasks completed on time divided by all of the person's tasks).
+ */
 function rateEmployee(rows: { card: Card; list: List }[], counts: Counts): { score: number | null; completion: number; onTimePct: number } {
   if (rows.length === 0) return { score: null, completion: 0, onTimePct: 0 };
   const completion = Math.round(rows.reduce((sum, row) => sum + cardCompletion(row.card, row.list.title).percent, 0) / rows.length);
@@ -43,9 +46,9 @@ function listIsDone(title: string): boolean {
   return /^(done|complete|completed)$/i.test(title.trim());
 }
 
+/** Same definition as the card's completion bar: 100% counts as complete. */
 function taskComplete(card: Card, listTitle: string): boolean {
-  const checksDone = card.checklist.length > 0 && card.checklist.every((item) => item.done);
-  return checksDone || listIsDone(listTitle);
+  return listIsDone(listTitle) || cardCompletion(card, listTitle).percent === 100;
 }
 
 function tally(rows: { card: Card; list: List }[]): Counts {
@@ -62,6 +65,12 @@ function tally(rows: { card: Card; list: List }[]): Counts {
 
 function taskStatus(card: Card, listTitle: string): Status {
   const complete = taskComplete(card, listTitle);
+  if (complete) {
+    // Given tasks record when the giver approved them; finished on or before the due time counts as on time.
+    const finishedAt = card.handoff?.approvedAt ? new Date(card.handoff.approvedAt).getTime() : null;
+    const late = Boolean(card.dueDate && (finishedAt ? finishedAt > dueTimestamp(card.dueDate) : isOverdue(card.dueDate)));
+    return late ? "late" : "on-time";
+  }
   const late = Boolean(card.dueDate && isOverdue(card.dueDate));
   if (complete && late) return "late";
   if (complete) return "on-time";
@@ -362,12 +371,12 @@ export function BoardScorecard({
                     <span className="truncate text-sm">{item.member.name || item.member.email}</span>
                   </span>
                   <StackedBar counts={item.counts} max={maxPerson} />
-                  <span className="w-44 text-right text-xs text-[#5e6c84]" title="Rating = (average completion % + on-time %) ÷ 20, out of 10">
+                  <span className="w-44 text-right text-xs text-[#5e6c84]" title="Rating = (average completion % + completed-on-time %) ÷ 20, out of 10. Completed-on-time % = tasks completed on time ÷ all tasks.">
                     <span className="block font-semibold text-[#0c66e4]">
                       {item.rating.score === null ? "No tasks" : `${item.rating.score}/10`}
                     </span>
                     <span className="block">
-                      Completion {item.rating.completion}% · On time {item.rating.onTimePct}% · {item.counts.total} tasks
+                      Completion {item.rating.completion}% · Completed on time {item.rating.onTimePct}% · {item.counts.total} tasks
                     </span>
                   </span>
                 </button>
