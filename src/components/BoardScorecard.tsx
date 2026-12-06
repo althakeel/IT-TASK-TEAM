@@ -137,7 +137,6 @@ export function BoardScorecard({
     list,
     counts: tally(scoped.filter((row) => row.list.id === list.id)),
   }));
-  const maxPerson = Math.max(1, ...personBars.map((item) => item.counts.total));
   const maxList = Math.max(1, ...listBars.map((item) => item.counts.total));
   const dayLogs = useMemo(() => {
     const logs: (TimeLog & { cardId: string; cardTitle: string })[] = [];
@@ -370,7 +369,7 @@ export function BoardScorecard({
                     <Avatar name={item.member.name || item.member.email} photo={item.member.photo} size={22} />
                     <span className="truncate text-sm">{item.member.name || item.member.email}</span>
                   </span>
-                  <StackedBar counts={item.counts} max={maxPerson} />
+                  <StackedBar counts={item.counts} max={item.counts.total} />
                   <span className="w-44 text-right text-xs text-[#5e6c84]" title="Rating = (average completion % + completed-on-time %) ÷ 20, out of 10. Completed-on-time % = tasks completed on time ÷ all tasks.">
                     <span className="block font-semibold text-[#0c66e4]">
                       {item.rating.score === null ? "No tasks" : `${item.rating.score}/10`}
