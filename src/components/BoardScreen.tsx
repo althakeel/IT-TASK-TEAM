@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import ImageKit from "imagekit-javascript";
-import { BOARD_BACKGROUNDS, BOARD_GRADIENTS, LABEL_PRESETS, type Card, type Membership } from "@shared/types";
+import { BOARD_BACKGROUNDS, BOARD_GRADIENTS, LABEL_PRESETS, type Card, type List, type Membership } from "@shared/types";
 import { Board } from "@/components/Board";
 import { BoardViews, ViewMenu, type BoardLayout } from "@/components/BoardViews";
 import { BoardScorecard } from "@/components/BoardScorecard";
@@ -18,14 +18,10 @@ import { boardSurface } from "@/lib/board-style";
 import { dueWithinDays, errorMessage, isOverdue } from "@/lib/format";
 import { useLiveBoard } from "@/lib/use-live-board";
 
-export function BoardScreen() {
-  const params = useParams<{ boardId: string }>();
-  const boardId = params.boardId;
+export function BoardScreen({ boardId }: { boardId: string }) {
   const auth = useAuth();
   const router = useRouter();
   const live = useLiveBoard(boardId, Boolean(auth.user), auth.user?.id || "", Boolean(auth.user?.isAdmin));
-  const cardQuery = useSearchParams().get("card");
-  const openedQuery = useRef("");
   const [titleDraft, setTitleDraft] = useState<string | null>(null);
   const [descriptionDraft, setDescriptionDraft] = useState<string | null>(null);
   const [uploadingBackground, setUploadingBackground] = useState(false);
@@ -65,14 +61,6 @@ export function BoardScreen() {
   useEffect(() => {
     if (!auth.loading && !auth.signedIn) router.replace(`/login?next=/b/${boardId}`);
   }, [auth.loading, auth.signedIn, boardId, router]);
-
-  useEffect(() => {
-    if (!cardQuery || live.loading || openedQuery.current === cardQuery) return;
-    const visible = live.lists.some((list) => list.cards.some((card) => card.id === cardQuery));
-    if (!visible) return;
-    openedQuery.current = cardQuery;
-    live.setOpenCardId(cardQuery);
-  }, [cardQuery, live]);
 
   if (!auth.loading && auth.signedIn && !auth.user) {
     return <div className="flex min-h-screen items-center justify-center p-6 text-center text-sm text-[#ae2e24]">{auth.error || "You are still signed in. Refresh the page."}</div>;
@@ -153,6 +141,9 @@ export function BoardScreen() {
 
   return (
     <div className="relative flex h-screen flex-col pb-14" style={boardSurface(board)}>
+      <Suspense fallback={null}>
+        <CardQueryOpener lists={live.lists} loading={live.loading} setOpenCardId={live.setOpenCardId} />
+      </Suspense>
       <header className="flex h-14 shrink-0 items-center gap-2 bg-black/25 px-3 text-white">
         <Link href={`/w/${board.workspaceId}`} className="rounded-md px-2 py-1 hover:bg-white/15">
           <Logo light />
@@ -1051,4 +1042,27 @@ export function BoardScreen() {
       {toast || live.channelError ? <Toast message={toast || live.channelError || ""} onClose={() => setToast(null)} /> : null}
     </div>
   );
+}
+
+function CardQueryOpener({
+  lists,
+  loading,
+  setOpenCardId,
+}: {
+  lists: List[];
+  loading: boolean;
+  setOpenCardId: (id: string | null) => void;
+}) {
+  const cardQuery = useSearchParams().get("card");
+  const openedQuery = useRef("");
+
+  useEffect(() => {
+    if (!cardQuery || loading || openedQuery.current === cardQuery) return;
+    const visible = lists.some((list) => list.cards.some((card) => card.id === cardQuery));
+    if (!visible) return;
+    openedQuery.current = cardQuery;
+    setOpenCardId(cardQuery);
+  }, [cardQuery, lists, loading, setOpenCardId]);
+
+  return null;
 }
