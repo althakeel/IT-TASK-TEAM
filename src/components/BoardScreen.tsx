@@ -1011,6 +1011,7 @@ export function BoardScreen() {
       ) : null}
       {openCard ? (
         <CardDialog
+          key={openCard.id}
           card={openCard}
           lists={live.lists}
           members={members}

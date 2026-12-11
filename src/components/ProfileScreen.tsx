@@ -15,7 +15,7 @@ export function ProfileScreen() {
   const auth = useAuth();
   const router = useRouter();
   const fileRef = useRef<HTMLInputElement>(null);
-  const [name, setName] = useState("");
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -27,13 +27,10 @@ export function ProfileScreen() {
     if (!auth.loading && !auth.signedIn) router.replace("/login?next=/profile");
   }, [auth.loading, auth.signedIn, router]);
 
-  useEffect(() => {
-    if (auth.user) setName(auth.user.name);
-  }, [auth.user]);
-
   if (auth.loading || !auth.user) return <FullScreenSpinner />;
 
   const user = auth.user;
+  const name = nameDraft ?? user.name;
 
   async function saveName(event: FormEvent) {
     event.preventDefault();
@@ -47,6 +44,7 @@ export function ProfileScreen() {
       auth.setProfile({ name: saved.name });
       const current = getFirebaseAuth()?.currentUser;
       if (current) await updateProfile(current, { displayName: saved.name });
+      setNameDraft(saved.name);
       setMessage("Name saved.");
     } catch (err) {
       setError(errorMessage(err));
@@ -124,7 +122,7 @@ export function ProfileScreen() {
           <form className="mt-6 flex flex-col gap-3" onSubmit={(event) => void saveName(event)}>
             <label className="text-sm font-medium">
               Name
-              <TextInput className="mt-1" value={name} onChange={(event) => setName(event.target.value)} required maxLength={80} />
+              <TextInput className="mt-1" value={name} onChange={(event) => setNameDraft(event.target.value)} required maxLength={80} />
             </label>
             <p className="text-sm text-[#5e6c84]">{user.email}</p>
             {error ? <p className="text-sm text-[#ae2e24]">{error}</p> : null}

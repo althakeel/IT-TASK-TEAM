@@ -1,27 +1,38 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 type InstallPrompt = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
 
 export function InstallApp() {
   const [promptEvent, setPromptEvent] = useState<InstallPrompt | null>(null);
   const [hint, setHint] = useState<string | null>(null);
-  const [installed, setInstalled] = useState(false);
+  const installed = useSyncExternalStore(
+    (onStoreChange) => {
+      const media = window.matchMedia("(display-mode: standalone)");
+      media.addEventListener("change", onStoreChange);
+      window.addEventListener("appinstalled", onStoreChange);
+      return () => {
+        media.removeEventListener("change", onStoreChange);
+        window.removeEventListener("appinstalled", onStoreChange);
+      };
+    },
+    () => {
+      const iosStandalone = "standalone" in navigator && Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+      return window.matchMedia("(display-mode: standalone)").matches || iosStandalone;
+    },
+    () => false,
+  );
 
   useEffect(() => {
     if ("serviceWorker" in navigator) {
       void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     }
-    const iosStandalone = "standalone" in navigator && Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
-    const standalone = window.matchMedia("(display-mode: standalone)").matches || iosStandalone;
-    setInstalled(standalone);
     function onPrompt(event: Event) {
       event.preventDefault();
       setPromptEvent(event as InstallPrompt);
     }
     function onInstalled() {
-      setInstalled(true);
       setPromptEvent(null);
     }
     window.addEventListener("beforeinstallprompt", onPrompt);

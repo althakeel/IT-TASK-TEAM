@@ -97,10 +97,6 @@ export function CardDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  useEffect(() => {
-    setCopyListId(card.listId);
-  }, [card.id, card.listId]);
-
   async function save(patch: Record<string, unknown>) {
     if (locked) return null;
     const clientMutationId = trackMutation();
