@@ -4,9 +4,9 @@ import Link from "next/link";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import ImageKit from "imagekit-javascript";
-import { BOARD_BACKGROUNDS, BOARD_GRADIENTS, LABEL_PRESETS, type Card, type List, type Membership } from "@shared/types";
+import { BOARD_BACKGROUNDS, BOARD_GRADIENTS, LABEL_PRESETS, type Card, type EmergencyLog, type List, type Membership } from "@shared/types";
 import { Board } from "@/components/Board";
-import { BoardViews, ViewMenu, type BoardLayout } from "@/components/BoardViews";
+import { BoardAccessList } from "@/components/BoardAccessList";
 import { BoardScorecard } from "@/components/BoardScorecard";
 import { CardDialog } from "@/components/CardDialog";
 import { NotificationBell } from "@/components/Notifications";
@@ -15,7 +15,7 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { fileKind, upsertCard } from "@/lib/board-state";
 import { boardSurface } from "@/lib/board-style";
-import { dueWithinDays, errorMessage, isOverdue } from "@/lib/format";
+import { addMinutesToDue, dueWithinDays, errorMessage, formatDue, formatMinutes, isOverdue, nowDueInput } from "@/lib/format";
 import { useLiveBoard } from "@/lib/use-live-board";
 
 export function BoardScreen({ boardId }: { boardId: string }) {
@@ -27,6 +27,11 @@ export function BoardScreen({ boardId }: { boardId: string }) {
   const [uploadingBackground, setUploadingBackground] = useState(false);
   const backgroundFile = useRef<HTMLInputElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [accessOpen, setAccessOpen] = useState(false);
+  const [accessDraft, setAccessDraft] = useState<string[]>([]);
+  const [viewerDraft, setViewerDraft] = useState<string[]>([]);
+  const [managerDraft, setManagerDraft] = useState<string[]>([]);
+  const [accessBusy, setAccessBusy] = useState(false);
   const [scoreOpen, setScoreOpen] = useState(false);
   const [scoreMember, setScoreMember] = useState("all");
   const [shareOpen, setShareOpen] = useState(false);
@@ -41,23 +46,31 @@ export function BoardScreen({ boardId }: { boardId: string }) {
   const [labelColor, setLabelColor] = useState("all");
   const [dueFilter, setDueFilter] = useState<"all" | "overdue" | "week" | "none">("all");
   const [view, setView] = useState<"approval" | "approved" | "finalized" | "normal">("normal");
-  const [layout, setLayout] = useState<BoardLayout>("board");
   const [refreshing, setRefreshing] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkBusy, setBulkBusy] = useState(false);
-  const [giveOpen, setGiveOpen] = useState(false);
-  const [giveTitle, setGiveTitle] = useState("");
-  const [giveDesc, setGiveDesc] = useState("");
-  const [giveRef, setGiveRef] = useState("");
-  const [giveRefUrl, setGiveRefUrl] = useState("");
-  const [giveListId, setGiveListId] = useState("");
-  const [giveAssignees, setGiveAssignees] = useState<string[]>([]);
-  const [givePoints, setGivePoints] = useState<string[]>([]);
-  const [givePointInput, setGivePointInput] = useState("");
-  const [giveTicks, setGiveTicks] = useState<string[]>([]);
-  const [giveTickInput, setGiveTickInput] = useState("");
-  const [giveBusy, setGiveBusy] = useState(false);
-
+  const [addOpen, setAddOpen] = useState(false);
+  const [addTitle, setAddTitle] = useState("");
+  const [addListId, setAddListId] = useState("");
+  const [addAssignees, setAddAssignees] = useState<string[]>([]);
+  const [addBusy, setAddBusy] = useState(false);
+  const [addDesc, setAddDesc] = useState("");
+  const [addPoints, setAddPoints] = useState<string[]>([]);
+  const [addPointInput, setAddPointInput] = useState("");
+  const [addTicks, setAddTicks] = useState<string[]>([]);
+  const [addTickInput, setAddTickInput] = useState("");
+  const [addDue, setAddDue] = useState("");
+  const [addRef, setAddRef] = useState("");
+  const [addRefUrl, setAddRefUrl] = useState("");
+  const [addImage, setAddImage] = useState<File | null>(null);
+  const [addImagePreview, setAddImagePreview] = useState("");
+  const addImageInput = useRef<HTMLInputElement>(null);
+  const [emergencyOpen, setEmergencyOpen] = useState(false);
+  const [emergencyFrom, setEmergencyFrom] = useState("");
+  const [emergencyNote, setEmergencyNote] = useState("");
+  const [emergencyAt, setEmergencyAt] = useState("");
+  const [emergencyMinutes, setEmergencyMinutes] = useState("30");
+  const [emergencyBusy, setEmergencyBusy] = useState(false);
   useEffect(() => {
     if (!auth.loading && !auth.signedIn) router.replace(`/login?next=/b/${boardId}`);
   }, [auth.loading, auth.signedIn, boardId, router]);
@@ -87,9 +100,14 @@ export function BoardScreen({ boardId }: { boardId: string }) {
 
   const { board, role, members } = live.detail;
   const openCard = live.lists.flatMap((list) => list.cards).find((card) => card.id === live.openCardId);
+  const userId = auth.user.id;
   const isAdmin = auth.user.isAdmin;
   const canReview = isAdmin;
-  const locked = Boolean(board.closed);
+  const viewOnly = !isAdmin && Boolean(board.viewerIds?.includes(userId));
+  const canGive =
+    !viewOnly &&
+    (isAdmin || role === "manager" || role === "admin" || role === "owner" || Boolean(board.managerIds?.includes(userId)));
+  const locked = Boolean(board.closed) || viewOnly;
   const taskCount = live.lists.reduce((sum, list) => sum + list.cards.length, 0);
 
   const title = titleDraft ?? board.title;
@@ -125,7 +143,14 @@ export function BoardScreen({ boardId }: { boardId: string }) {
     }))
     .filter((list) => (view === "normal" && !searchFiltering) || list.cards.length > 0);
   const shownCount = shownLists.reduce((sum, list) => sum + list.cards.length, 0);
-  const tagPeople = members.filter((member) => member.status === "active" && member.userId);
+  const boardAccessIds = new Set((board.memberIds || []).map(String));
+  const viewerIds = new Set((board.viewerIds || []).map(String));
+  const boardPeople = members.filter((member) => {
+    if (member.status !== "active" || !member.userId) return false;
+    if (boardAccessIds.size === 0) return member.role === "owner" || String(member.userId) === userId;
+    return boardAccessIds.has(String(member.userId));
+  });
+  const tagPeople = boardPeople.filter((member) => !viewerIds.has(String(member.userId)));
 
   async function saveTitle() {
     const next = title.trim();
@@ -160,7 +185,7 @@ export function BoardScreen({ boardId }: { boardId: string }) {
           className="w-56 rounded-md bg-white/15 px-2 py-1 text-lg font-semibold outline-none hover:bg-white/25 focus:bg-white focus:text-[#172b4d] read-only:hover:bg-white/15"
         />
         {board.description ? <span className="hidden max-w-xs truncate text-sm text-white/80 sm:inline">{board.description}</span> : null}
-        {locked ? <span className="rounded-md bg-white/20 px-2 py-1 text-xs font-semibold">Closed</span> : null}
+        {board.closed ? <span className="rounded-md bg-white/20 px-2 py-1 text-xs font-semibold">Closed</span> : null}
         <span className="ml-1 inline-flex items-center gap-1 text-xs text-white/80">
           <span className={`h-2 w-2 rounded-full ${live.connected ? "bg-[#61bd4f]" : "bg-white/50"}`} />
           {live.connected ? "Live" : "Connecting"}
@@ -182,32 +207,61 @@ export function BoardScreen({ boardId }: { boardId: string }) {
         </button>
         <div className="ml-auto flex items-center gap-2">
           <div className="flex -space-x-1">
-            {members
-              .filter((member) => member.status === "active")
-              .slice(0, 6)
-              .map((member) => (
+            {boardPeople.slice(0, 6).map((member) => (
                 <Avatar key={member.id} name={member.name || member.email} photo={member.photo} size={28} />
               ))}
           </div>
-          {!locked && live.lists.length > 0 ? (
+          {!isAdmin && !viewOnly && !locked ? (
             <button
               type="button"
-              className="rounded-md bg-[#0c66e4] px-3 py-1 text-sm font-medium text-white hover:bg-[#0055cc]"
+              className="rounded-md bg-white px-3 py-1 text-sm font-medium text-[#172b4d]"
               onClick={() => {
-                setGiveTitle("");
-                setGiveDesc("");
-                setGiveRef("");
-                setGiveRefUrl("");
-                setGiveListId(live.lists[0]?.id || "");
-                setGiveAssignees([]);
-                setGivePoints([]);
-                setGivePointInput("");
-                setGiveTicks([]);
-                setGiveTickInput("");
-                setGiveOpen(true);
+                setEmergencyFrom("");
+                setEmergencyNote("");
+                setEmergencyAt(nowDueInput());
+                setEmergencyMinutes("30");
+                setEmergencyOpen(true);
               }}
             >
-              Give task
+              Emergency work
+            </button>
+          ) : null}
+          {isAdmin ? (
+            <button
+              type="button"
+              className="rounded-md bg-white px-3 py-1 text-sm font-medium text-[#172b4d]"
+              onClick={() => {
+                void live.refresh().finally(() => setEmergencyOpen(true));
+              }}
+            >
+              Emergency
+            </button>
+          ) : null}
+          {canGive && !locked ? (
+            <button
+              type="button"
+              className="rounded-md bg-white px-3 py-1 text-sm font-medium text-[#172b4d]"
+              onClick={() => {
+                setAddTitle("");
+                setAddListId(live.lists[0]?.id || "");
+                setAddAssignees([]);
+                setAddDesc("");
+                setAddPoints([]);
+                setAddPointInput("");
+                setAddTicks([]);
+                setAddTickInput("");
+                setAddDue("");
+                setAddRef("");
+                setAddRefUrl("");
+                setAddImage(null);
+                setAddImagePreview((current) => {
+                  if (current) URL.revokeObjectURL(current);
+                  return "";
+                });
+                setAddOpen(true);
+              }}
+            >
+              Add task
             </button>
           ) : null}
           {isAdmin ? (
@@ -218,6 +272,22 @@ export function BoardScreen({ boardId }: { boardId: string }) {
           {isAdmin ? (
             <button type="button" className="rounded-md bg-white px-3 py-1 text-sm font-medium text-[#172b4d]" onClick={() => setShareOpen(true)}>
               Invite
+            </button>
+          ) : null}
+          {isAdmin ? (
+            <button
+              type="button"
+              className="rounded-md bg-white px-3 py-1 text-sm font-medium text-[#172b4d]"
+              onClick={() => {
+                const ids = board.memberIds?.length ? board.memberIds.map(String) : [];
+                if (userId && !ids.includes(userId)) ids.push(userId);
+                setAccessDraft(ids);
+                setViewerDraft((board.viewerIds || []).map(String).filter((id) => ids.includes(id)));
+                setManagerDraft((board.managerIds || []).map(String).filter((id) => ids.includes(id)));
+                setAccessOpen(true);
+              }}
+            >
+              Access
             </button>
           ) : null}
           {isAdmin ? (
@@ -234,16 +304,15 @@ export function BoardScreen({ boardId }: { boardId: string }) {
           </button>
         </div>
       </header>
-      <div className="flex shrink-0 flex-wrap items-center gap-2 bg-black/20 px-3 py-2 text-sm text-white">
-        <ViewMenu layout={layout} onChange={setLayout} />
+      <div className="flex shrink-0 items-center gap-2 overflow-x-auto bg-black/20 px-3 py-2 text-sm text-white">
         {canReview ? (
-          <div className="flex rounded-md bg-black/20 p-0.5">
+          <div className="flex shrink-0 rounded-md bg-black/20 p-0.5">
             {(
               [
-                ["approval", "Request for approval", approvalCount],
+                ["normal", "Board", null],
+                ["approval", "Review", approvalCount],
                 ["approved", "Approved", approvedCount],
-                ["finalized", "Finalised", finalizedCount],
-                ["normal", "Normal process", null],
+                ["finalized", "Done", finalizedCount],
               ] as const
             ).map(([id, label, count]) => (
               <button
@@ -253,7 +322,7 @@ export function BoardScreen({ boardId }: { boardId: string }) {
                   setView(id);
                   setSelectedIds([]);
                 }}
-                className={`rounded px-3 py-1 text-sm font-medium ${view === id ? "bg-white text-[#172b4d]" : "text-white hover:bg-white/15"}`}
+                className={`rounded px-2.5 py-1 text-sm font-medium ${view === id ? "bg-white text-[#172b4d]" : "text-white hover:bg-white/15"}`}
               >
                 {label}
                 {count ? <span className="ml-1.5 rounded-full bg-[#e2b203] px-1.5 text-xs font-semibold text-[#172b4d]">{count}</span> : null}
@@ -266,7 +335,7 @@ export function BoardScreen({ boardId }: { boardId: string }) {
           onChange={(event) => setQuery(event.target.value)}
           placeholder="Search cards"
           aria-label="Search cards"
-          className="w-44 rounded-md bg-white px-2 py-1 text-sm text-[#172b4d] outline-none placeholder:text-[#5e6c84]"
+          className="w-44 shrink-0 rounded-md bg-white px-2 py-1 text-sm text-[#172b4d] outline-none placeholder:text-[#5e6c84]"
         />
         <select
           value={personId}
@@ -325,27 +394,25 @@ export function BoardScreen({ boardId }: { boardId: string }) {
           </>
         ) : null}
       </div>
-      {locked ? (
+      {board.closed ? (
         <p className="mx-3 mt-3 rounded-lg bg-white/95 px-3 py-2 text-sm text-[#172b4d]">
           This board is closed. Tasks stay visible, and changes are paused until it is reopened.
         </p>
+      ) : viewOnly ? (
+        <p className="mx-3 mt-3 rounded-lg bg-white/95 px-3 py-2 text-sm text-[#172b4d]">
+          You can view this board. Changes are turned off for you.
+        </p>
       ) : null}
       {view === "approval" ? (
-        <p className="px-4 pt-3 text-sm text-white/90">
-          Only the admin can move these to Approved. Select tasks to approve or reject, or open one for Chat.
-        </p>
+        <p className="px-4 pt-2 text-xs text-white/85">Approve manager tasks first. Then open the task and choose who will do it.</p>
       ) : view === "approved" ? (
-        <p className="px-4 pt-3 text-sm text-white/90">
-          Approved by the admin. Select tasks and mark them Finalised when you have checked the work, or open a card. Given tasks are finalised by the person who gave them.
-        </p>
+        <p className="px-4 pt-2 text-xs text-white/85">Select cards to mark Done.</p>
       ) : view === "finalized" ? (
-        <p className="px-4 pt-3 text-sm text-white/90">Admin checked these and marked them finalised. They also show on Normal process.</p>
-      ) : !canReview ? (
-        <p className="px-4 pt-3 text-sm text-white/90">
-          You only see tasks you are tagged on. Click a card to edit it. New cards show Request for approval until the admin approves them.
-        </p>
+        <p className="px-4 pt-2 text-xs text-white/85">Finished cards. They also stay on the Board.</p>
+      ) : !canReview && !viewOnly ? (
+        <p className="px-4 pt-2 text-xs text-white/85">You only see tasks you are tagged on. Use Emergency work at the top if you got extra work.</p>
       ) : null}
-      {!isAdmin && taskCount === 0 ? (
+      {!isAdmin && !viewOnly && taskCount === 0 ? (
         <div className="mx-3 mt-3 rounded-xl bg-white/95 px-4 py-6 text-sm text-[#44546f]">
           No tasks are tagged for you on this board yet. They show up here, with a notification, when the admin tags you.
         </div>
@@ -361,23 +428,21 @@ export function BoardScreen({ boardId }: { boardId: string }) {
         />
       ) : null}
       <div className="min-h-0 flex-1">
-        {layout !== "board" ? (
-          <BoardViews layout={layout} lists={shownLists} members={members} onOpen={live.setOpenCardId} />
-        ) : shownCount === 0 && (searchFiltering || view !== "normal") ? (
+        {shownCount === 0 && (searchFiltering || view !== "normal") ? (
           <div className="m-3 rounded-xl bg-white/95 px-4 py-6 text-sm text-[#44546f]">
             {searchFiltering
               ? "No cards match this search."
               : view === "approval"
-                ? "Nothing is waiting for approval."
+                ? "Nothing to review."
                 : view === "finalized"
-                  ? "No tasks have been finalised yet."
-                  : "No tasks have been approved yet."}
+                  ? "Nothing marked Done yet."
+                  : "Nothing approved yet."}
           </div>
         ) : (
           <Board
             boardId={board.id}
             lists={shownLists}
-            members={members}
+            members={boardPeople}
             setLists={live.setLists}
             getLists={live.getLists}
             trackMutation={live.trackMutation}
@@ -389,9 +454,9 @@ export function BoardScreen({ boardId }: { boardId: string }) {
               if (canReview && card.approval === "pending") setView("approval");
             }}
             canDelete={isAdmin}
-            locked={locked}
+            locked={locked || !canGive}
             arrangeLocked={searchFiltering}
-            selectable={canReview && (view === "approval" || view === "approved") && layout === "board"}
+            selectable={canReview && (view === "approval" || view === "approved")}
             selectedIds={new Set(selectedIds)}
             onToggleSelect={(cardId) => {
               setSelectedIds((current) => (current.includes(cardId) ? current.filter((id) => id !== cardId) : [...current, cardId]));
@@ -418,8 +483,7 @@ export function BoardScreen({ boardId }: { boardId: string }) {
                 )
                   .then(() => {
                     setSelectedIds([]);
-                    setView("approved");
-                    setToast("Selected tasks approved.");
+                    setToast("Selected tasks approved. Open each task and choose who will do it.");
                   })
                   .catch((error) => setToast(errorMessage(error)))
                   .finally(() => setBulkBusy(false));
@@ -490,7 +554,7 @@ export function BoardScreen({ boardId }: { boardId: string }) {
               }}
               className="rounded-md bg-[#0c66e4] px-3 py-1.5 font-medium disabled:opacity-40"
             >
-              Finalise selected
+              Mark Done
             </button>
             <button type="button" disabled={bulkBusy} onClick={() => setSelectedIds([])} className="rounded-md px-2 py-1.5 hover:bg-white/10">
               Clear
@@ -498,253 +562,407 @@ export function BoardScreen({ boardId }: { boardId: string }) {
           </div>
         </div>
       ) : null}
-      {giveOpen ? (
-        <Modal title="Give a task to a member" wide onClose={() => setGiveOpen(false)}>
-          <p className="text-sm text-[#5e6c84]">
-            Choose member(s) now or add them later. Chosen members receive an email and can approve the task, set their timeline, upload work, or appeal for more time.
-          </p>
+      {emergencyOpen ? (
+        <Modal title={isAdmin ? "Emergency work" : "Emergency work"} wide onClose={() => setEmergencyOpen(false)}>
+          {isAdmin ? (
+            <EmergencyAdminList logs={live.detail.emergencyLogs || []} />
+          ) : (
+            <EmergencyMemberForm
+              fromWhom={emergencyFrom}
+              note={emergencyNote}
+              startedAt={emergencyAt}
+              minutes={emergencyMinutes}
+              busy={emergencyBusy}
+              tasks={live.lists
+                .flatMap((list) => list.cards)
+                .filter((card) => card.assigneeIds.map(String).includes(userId) && card.dueDate && card.approval !== "finalized" && card.handoff?.status !== "approved")}
+              onFromWhom={setEmergencyFrom}
+              onNote={setEmergencyNote}
+              onStartedAt={setEmergencyAt}
+              onMinutes={setEmergencyMinutes}
+              onSubmit={() => {
+                const minutes = Number(emergencyMinutes);
+                if (!emergencyFrom.trim() || !emergencyNote.trim() || !emergencyAt || !Number.isFinite(minutes) || minutes < 1) return;
+                setEmergencyBusy(true);
+                void api
+                  .logEmergency(board.id, {
+                    fromWhom: emergencyFrom.trim(),
+                    note: emergencyNote.trim(),
+                    startedAt: emergencyAt,
+                    minutes,
+                  })
+                  .then((result) => {
+                    for (const card of result.cards) live.setLists((current) => upsertCard(current, card));
+                    setEmergencyOpen(false);
+                    setToast(
+                      result.shifted.length > 0
+                        ? `Sent to the super admin. Your task time moved by ${formatMinutes(minutes)}.`
+                        : "Sent to the super admin.",
+                    );
+                  })
+                  .catch((error) => setToast(errorMessage(error)))
+                  .finally(() => setEmergencyBusy(false));
+              }}
+            />
+          )}
+        </Modal>
+      ) : null}
+      {addOpen ? (
+        <Modal title="Add task" wide onClose={() => setAddOpen(false)}>
           <form
-            className="mt-4 flex flex-col gap-3"
+            className="flex flex-col gap-3"
             onSubmit={(event) => {
               event.preventDefault();
-              const targetList = giveListId || live.lists[0]?.id;
-              if (!targetList || !giveTitle.trim()) return;
-              const pendingPoint = givePointInput.trim();
-              const allPoints = pendingPoint ? [...givePoints, pendingPoint] : givePoints;
-              const pointsText = allPoints.map((point) => `• ${point}`).join("\n");
-              const combinedDesc = [giveDesc.trim(), pointsText].filter(Boolean).join("\n\n");
-              const pendingTick = giveTickInput.trim();
-              const checklist = pendingTick ? [...giveTicks, pendingTick] : giveTicks;
-              setGiveBusy(true);
-              api
-                .giveTask(targetList, {
-                  title: giveTitle.trim(),
-                  description: combinedDesc,
-                  reference: giveRef.trim(),
-                  referenceUrl: giveRefUrl.trim(),
-                  assigneeIds: giveAssignees,
-                  checklist,
+              const title = addTitle.trim();
+              if (!title) return;
+              const pendingPoint = addPointInput.trim();
+              const points = pendingPoint ? [...addPoints, pendingPoint] : addPoints;
+              const pendingTick = addTickInput.trim();
+              const ticks = pendingTick ? [...addTicks, pendingTick] : addTicks;
+              const pointsText = points.map((point, index) => `${index + 1}. ${point}`).join("\n");
+              const description = [addDesc.trim(), pointsText].filter(Boolean).join("\n\n");
+              setAddBusy(true);
+              const mutationId = live.trackMutation();
+              const ensureList = addListId
+                ? Promise.resolve(addListId)
+                : api.createList(board.id, "To do", mutationId).then((list) => {
+                    live.setLists((current) => (current.some((item) => item.id === list.id) ? current : [...current, { ...list, cards: [] }]));
+                    return list.id;
+                  });
+              void ensureList
+                .then(async (listId) => {
+                  if (isAdmin && addAssignees.length > 0) {
+                    return api.giveTask(listId, {
+                      title,
+                      description,
+                      reference: addRef.trim(),
+                      referenceUrl: addRefUrl.trim(),
+                      assigneeIds: addAssignees,
+                      checklist: ticks,
+                      dueDate: addDue || null,
+                    });
+                  }
+                  return api.createCard(listId, title, live.trackMutation(), isAdmin ? addAssignees : []);
                 })
-                .then((card) => {
-                  live.setLists((current) => upsertCard(current, card));
-                  setGiveOpen(false);
-                  live.setOpenCardId(card.id);
-                  setToast(giveAssignees.length > 0 ? "Task given and email sent." : "Task created. Add members when ready.");
+                .then(async (card) => {
+                  let saved = card;
+                  const links = addRefUrl.trim()
+                    ? [{ title: "Reference", url: addRefUrl.trim().startsWith("http") ? addRefUrl.trim() : `https://${addRefUrl.trim()}` }]
+                    : [];
+                  if (!(isAdmin && addAssignees.length > 0) && (description || ticks.length > 0 || addDue || links.length > 0 || addRef.trim())) {
+                    saved = await api.updateCard(card.id, {
+                      description,
+                      suggestions: addRef.trim(),
+                      checklist: ticks.map((text) => ({ text, done: false })),
+                      dueDate: addDue || null,
+                      links,
+                      clientMutationId: live.trackMutation(),
+                    });
+                  }
+                  if (addImage) {
+                    const authParams = await api.imageKitAuth();
+                    const imagekit = new ImageKit({ publicKey: authParams.publicKey, urlEndpoint: authParams.urlEndpoint });
+                    const uploaded = await imagekit.upload({
+                      file: addImage,
+                      fileName: addImage.name || "image",
+                      signature: authParams.signature,
+                      token: authParams.token,
+                      expire: authParams.expire,
+                      folder: `/boards/${board.id}`,
+                      useUniqueFileName: true,
+                    });
+                    saved = await api.addAttachment(card.id, {
+                      name: addImage.name || "image",
+                      url: uploaded.url,
+                      fileId: uploaded.fileId,
+                      type: "image",
+                      thumbnailUrl: uploaded.thumbnailUrl || uploaded.url,
+                      clientMutationId: live.trackMutation(),
+                    });
+                  }
+                  live.setLists((current) => upsertCard(current, saved));
+                  setAddOpen(false);
+                  live.setOpenCardId(saved.id);
+                  setToast(
+                    isAdmin && addAssignees.length > 0
+                      ? "Task added and email sent."
+                      : isAdmin
+                        ? "Task added."
+                        : "Task added. Super admin will approve it, then choose who does it.",
+                  );
                 })
-                .catch((error) => setToast(errorMessage(error)))
-                .finally(() => setGiveBusy(false));
+                .catch((error: unknown) => setToast(errorMessage(error)))
+                .finally(() => setAddBusy(false));
             }}
           >
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[#44546f]">Task title</label>
-              <TextInput value={giveTitle} onChange={(event) => setGiveTitle(event.target.value)} placeholder="What needs to be done?" required />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[#44546f]">List</label>
-              <select
-                value={giveListId || live.lists[0]?.id || ""}
-                onChange={(event) => setGiveListId(event.target.value)}
-                className="w-full rounded-md border border-[#dfe1e6] bg-white px-2.5 py-2 text-sm text-[#172b4d]"
-              >
-                {live.lists.map((list) => (
-                  <option key={list.id} value={list.id}>
-                    {list.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[#44546f]">Choose member(s) (optional, can add later)</label>
-              <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto rounded-md border border-[#dfe1e6] bg-[#f7f8f9] p-2">
-                {tagPeople
-                  .filter((member) => member.userId !== auth.user?.id)
-                  .map((member) => {
-                  const id = member.userId as string;
-                  const chosen = giveAssignees.includes(id);
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() =>
-                        setGiveAssignees((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]))
-                      }
-                      className={`rounded-full px-2.5 py-1 text-xs font-medium ${
-                        chosen ? "bg-[#0c66e4] text-white" : "bg-white text-[#172b4d] ring-1 ring-[#dfe1e6]"
-                      }`}
-                    >
-                      {member.name || member.email}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            <div>
-              <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-                <label className="block text-xs font-semibold text-[#44546f]">Details / description</label>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setGiveDesc((current) => (current.trim() ? `${current.replace(/\s*$/, "")}\n• ` : "• "))
-                    }
-                    className="whitespace-nowrap rounded bg-[#091e420f] px-2.5 py-1 text-xs font-medium text-[#172b4d] hover:bg-[#091e421a]"
-                  >
-                    + Bullet point
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setGiveDesc((current) => {
-                        const lines = current.split("\n").filter((line) => line.trim());
-                        const nextNum = lines.length + 1;
-                        return current.trim() ? `${current.replace(/\s*$/, "")}\n${nextNum}. ` : "1. ";
-                      })
-                    }
-                    className="whitespace-nowrap rounded bg-[#091e420f] px-2.5 py-1 text-xs font-medium text-[#172b4d] hover:bg-[#091e421a]"
-                  >
-                    + Numbered point
-                  </button>
-                </div>
-              </div>
-              <textarea
-                value={giveDesc}
-                onChange={(event) => setGiveDesc(event.target.value)}
-                rows={3}
-                placeholder="Explain the task details (or add bullet / numbered points)..."
-                className="w-full rounded-md border border-[#dfe1e6] px-2.5 py-2 text-sm text-[#172b4d] outline-none focus:border-[#0c66e4]"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[#44546f]">Point-wise details</label>
-              {givePoints.length > 0 ? (
-                <ul className="mb-2 space-y-1">
-                  {givePoints.map((point, idx) => (
-                    <li key={`${idx}-${point}`} className="flex items-center gap-2 rounded bg-[#f7f8f9] px-2.5 py-1.5 text-sm text-[#172b4d]">
-                      <span className="font-semibold text-[#0c66e4]">{idx + 1}.</span>
-                      <span className="flex-1">{point}</span>
-                      <button
-                        type="button"
-                        onClick={() => setGivePoints((current) => current.filter((_, i) => i !== idx))}
-                        className="text-xs text-[#ae2e24] hover:underline"
-                      >
-                        Remove
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <TextInput
-                  className="min-w-0 flex-1"
-                  value={givePointInput}
-                  onChange={(event) => setGivePointInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      const next = givePointInput.trim();
-                      if (!next) return;
-                      setGivePoints((current) => [...current, next]);
-                      setGivePointInput("");
-                    }
-                  }}
-                  placeholder="Add a point and press Enter..."
-                />
-                <Button
-                  type="button"
-                  variant="quiet"
-                  className="shrink-0"
-                  onClick={() => {
-                    const next = givePointInput.trim();
-                    if (!next) return;
-                    setGivePoints((current) => [...current, next]);
-                    setGivePointInput("");
-                  }}
+            <label className="text-xs font-semibold text-[#44546f]">
+              Task title
+              <TextInput className="mt-1" value={addTitle} onChange={(event) => setAddTitle(event.target.value)} placeholder="What needs to be done?" autoFocus required />
+            </label>
+            {live.lists.length > 0 ? (
+              <label className="text-xs font-semibold text-[#44546f]">
+                List
+                <select
+                  value={addListId}
+                  onChange={(event) => setAddListId(event.target.value)}
+                  className="mt-1 w-full rounded-md border border-[#dfe1e6] px-2 py-2 text-sm font-normal"
                 >
-                  Add point
-                </Button>
-              </div>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[#44546f]">
-                Tick-wise checklist (member can tick off each item)
+                  {live.lists.map((list) => (
+                    <option key={list.id} value={list.id}>
+                      {list.title}
+                    </option>
+                  ))}
+                </select>
               </label>
-              {giveTicks.length > 0 ? (
-                <ul className="mb-2 space-y-1">
-                  {giveTicks.map((item, idx) => (
-                    <li key={`${idx}-${item}`} className="flex items-center gap-2 rounded bg-[#f7f8f9] px-2.5 py-1.5 text-sm text-[#172b4d]">
-                      <span className="text-[#5e6c84]">☐</span>
-                      <span className="flex-1">{item}</span>
-                      <button
-                        type="button"
-                        onClick={() => setGiveTicks((current) => current.filter((_, i) => i !== idx))}
-                        className="text-xs text-[#ae2e24] hover:underline"
-                      >
+            ) : (
+              <p className="text-sm text-[#5e6c84]">A To do list will be created for this task.</p>
+            )}
+            <label className="text-xs font-semibold text-[#44546f]">
+              Description
+              <textarea
+                value={addDesc}
+                onChange={(event) => setAddDesc(event.target.value)}
+                rows={3}
+                placeholder="Explain the task..."
+                className="mt-1 w-full rounded-md border border-[#dfe1e6] px-2.5 py-2 text-sm font-normal text-[#172b4d] outline-none focus:border-[#0c66e4]"
+              />
+            </label>
+            <div>
+              <p className="text-xs font-semibold text-[#44546f]">Points</p>
+              {addPoints.length > 0 ? (
+                <ul className="mt-1 space-y-1">
+                  {addPoints.map((point, index) => (
+                    <li key={`${index}-${point}`} className="flex items-center gap-2 rounded bg-[#f7f8f9] px-2.5 py-1.5 text-sm">
+                      <span className="font-semibold text-[#0c66e4]">{index + 1}.</span>
+                      <span className="flex-1">{point}</span>
+                      <button type="button" className="text-xs text-[#ae2e24]" onClick={() => setAddPoints((current) => current.filter((_, i) => i !== index))}>
                         Remove
                       </button>
                     </li>
                   ))}
                 </ul>
               ) : null}
-              <div className="flex flex-col gap-2 sm:flex-row">
+              <div className="mt-1 flex gap-2">
                 <TextInput
                   className="min-w-0 flex-1"
-                  value={giveTickInput}
-                  onChange={(event) => setGiveTickInput(event.target.value)}
+                  value={addPointInput}
+                  onChange={(event) => setAddPointInput(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
-                      const next = giveTickInput.trim();
+                      const next = addPointInput.trim();
                       if (!next) return;
-                      setGiveTicks((current) => [...current, next]);
-                      setGiveTickInput("");
+                      setAddPoints((current) => [...current, next]);
+                      setAddPointInput("");
                     }
                   }}
-                  placeholder="Add a tick item and press Enter..."
+                  placeholder="Add a point and press Enter"
                 />
                 <Button
                   type="button"
                   variant="quiet"
-                  className="shrink-0"
                   onClick={() => {
-                    const next = giveTickInput.trim();
+                    const next = addPointInput.trim();
                     if (!next) return;
-                    setGiveTicks((current) => [...current, next]);
-                    setGiveTickInput("");
+                    setAddPoints((current) => [...current, next]);
+                    setAddPointInput("");
                   }}
                 >
-                  Add tick
+                  Add
                 </Button>
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#44546f]">Reference notes</label>
+              <p className="text-xs font-semibold text-[#44546f]">Checklist</p>
+              {addTicks.length > 0 ? (
+                <ul className="mt-1 space-y-1">
+                  {addTicks.map((tick, index) => (
+                    <li key={`${index}-${tick}`} className="flex items-center gap-2 rounded bg-[#f7f8f9] px-2.5 py-1.5 text-sm">
+                      <span className="flex-1">{tick}</span>
+                      <button type="button" className="text-xs text-[#ae2e24]" onClick={() => setAddTicks((current) => current.filter((_, i) => i !== index))}>
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              <div className="mt-1 flex gap-2">
+                <TextInput
+                  className="min-w-0 flex-1"
+                  value={addTickInput}
+                  onChange={(event) => setAddTickInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      const next = addTickInput.trim();
+                      if (!next) return;
+                      setAddTicks((current) => [...current, next]);
+                      setAddTickInput("");
+                    }
+                  }}
+                  placeholder="Add a checklist item"
+                />
+                <Button
+                  type="button"
+                  variant="quiet"
+                  onClick={() => {
+                    const next = addTickInput.trim();
+                    if (!next) return;
+                    setAddTicks((current) => [...current, next]);
+                    setAddTickInput("");
+                  }}
+                >
+                  Add
+                </Button>
+              </div>
+            </div>
+            <label className="text-xs font-semibold text-[#44546f]">
+              Reference notes
               <textarea
-                value={giveRef}
-                onChange={(event) => setGiveRef(event.target.value)}
+                value={addRef}
+                onChange={(event) => setAddRef(event.target.value)}
                 rows={2}
                 placeholder="Any references, examples, or instructions..."
-                className="w-full rounded-md border border-[#dfe1e6] px-2.5 py-2 text-sm text-[#172b4d] outline-none focus:border-[#0c66e4]"
+                className="mt-1 w-full rounded-md border border-[#dfe1e6] px-2.5 py-2 text-sm font-normal text-[#172b4d] outline-none focus:border-[#0c66e4]"
               />
+            </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs font-semibold text-[#44546f]">
+                Due date and time
+                <input
+                  type="datetime-local"
+                  value={addDue}
+                  onChange={(event) => setAddDue(event.target.value)}
+                  className="mt-1 w-full rounded-md border border-[#dfe1e6] px-2 py-2 text-sm font-normal"
+                />
+              </label>
+              <label className="text-xs font-semibold text-[#44546f]">
+                Reference link
+                <TextInput className="mt-1" value={addRefUrl} onChange={(event) => setAddRefUrl(event.target.value)} placeholder="https://" />
+              </label>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#44546f]">Reference link (optional)</label>
-              <TextInput value={giveRefUrl} onChange={(event) => setGiveRefUrl(event.target.value)} placeholder="https://..." />
+              <p className="text-xs font-semibold text-[#44546f]">Image</p>
+              <input
+                ref={addImageInput}
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (!file) return;
+                  if (fileKind(file) !== "image") {
+                    setToast("Choose an image.");
+                    return;
+                  }
+                  if (file.size > 15 * 1024 * 1024) {
+                    setToast("Images need to be under 15 MB.");
+                    return;
+                  }
+                  setAddImage(file);
+                  setAddImagePreview((current) => {
+                    if (current) URL.revokeObjectURL(current);
+                    return URL.createObjectURL(file);
+                  });
+                }}
+              />
+              <div className="mt-1 flex items-center gap-3">
+                <Button type="button" variant="quiet" onClick={() => addImageInput.current?.click()}>
+                  {addImage ? "Change image" : "Upload image"}
+                </Button>
+                {addImage ? (
+                  <button
+                    type="button"
+                    className="text-sm text-[#ae2e24]"
+                    onClick={() => {
+                      setAddImage(null);
+                      setAddImagePreview((current) => {
+                        if (current) URL.revokeObjectURL(current);
+                        return "";
+                      });
+                    }}
+                  >
+                    Remove
+                  </button>
+                ) : null}
+              </div>
+              {addImagePreview ? (
+                // Local preview of the chosen file.
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={addImagePreview} alt="" className="mt-2 h-28 w-full rounded-lg object-cover" />
+              ) : null}
             </div>
-            <div className="flex justify-end gap-2 pt-1">
-              <Button type="button" variant="ghost" onClick={() => setGiveOpen(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" disabled={giveBusy || !giveTitle.trim()}>
-                {giveBusy ? "Sending…" : "Give task"}
-              </Button>
-            </div>
+            {isAdmin ? (
+              <div>
+                <p className="mb-1 text-sm font-medium">Who will do this</p>
+                <BoardAccessList
+                  members={tagPeople.filter((member) => member.role !== "owner")}
+                  selectedIds={addAssignees}
+                  onToggle={(id) => setAddAssignees((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]))}
+                />
+              </div>
+            ) : (
+              <p className="text-sm text-[#5e6c84]">The super admin will approve this task, then choose who will do it.</p>
+            )}
+            <Button type="submit" disabled={addBusy}>
+              {addBusy ? "Adding..." : "Add task"}
+            </Button>
           </form>
+        </Modal>
+      ) : null}
+      {accessOpen ? (
+        <Modal title={`Access for ${board.title}`} onClose={() => setAccessOpen(false)}>
+          <p className="text-sm text-[#5e6c84]">
+            This list is only for this board. Other boards stay as they are. Tap a person, choose Member, Manager, or View only, then save.
+          </p>
+          <div className="mt-3">
+            <BoardAccessList
+              members={members}
+              selectedIds={accessDraft}
+              viewerIds={viewerDraft}
+              managerIds={managerDraft}
+              lockedId={auth.user.id}
+              onToggle={(id) => {
+                setAccessDraft((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+                setViewerDraft((current) => current.filter((item) => item !== id));
+                setManagerDraft((current) => current.filter((item) => item !== id));
+              }}
+              onRole={(id, nextRole) => {
+                setViewerDraft((current) => (nextRole === "viewer" ? (current.includes(id) ? current : [...current, id]) : current.filter((item) => item !== id)));
+                setManagerDraft((current) => (nextRole === "manager" ? (current.includes(id) ? current : [...current, id]) : current.filter((item) => item !== id)));
+              }}
+            />
+          </div>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button type="button" variant="ghost" onClick={() => setAccessOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={accessBusy || accessDraft.length === 0}
+              onClick={() => {
+                setAccessBusy(true);
+                api
+                  .updateBoard(board.id, { memberIds: accessDraft, viewerIds: viewerDraft, managerIds: managerDraft })
+                  .then((saved) => {
+                    live.updateBoard(saved);
+                    setAccessOpen(false);
+                    setToast("Access saved for this board only.");
+                  })
+                  .catch((error: unknown) => setToast(errorMessage(error)))
+                  .finally(() => setAccessBusy(false));
+              }}
+            >
+              {accessBusy ? "Saving..." : "Save access"}
+            </Button>
+          </div>
         </Modal>
       ) : null}
       {shareOpen ? (
         <Modal title="Share this board" onClose={() => setShareOpen(false)}>
           <p className="text-sm text-[#5e6c84]">
-            Send an email invite. They sign in with that address and can open this board. Tag them on a card when you want them to see that task.
+            Invite someone to this board only. Other boards are not shared. After they join, use Access to set Member, Manager, or View only.
           </p>
           <form
             className="mt-4 flex flex-col gap-2"
@@ -754,7 +972,7 @@ export function BoardScreen({ boardId }: { boardId: string }) {
               if (!email) return;
               setShareBusy(true);
               api
-                .invite(board.workspaceId, email, "member")
+                .invite(board.workspaceId, email, "member", board.id)
                 .then((member) => {
                   setInviteEmail("");
                   setExtraMembers((current) => (current.some((item) => item.id === member.id) ? current.map((item) => (item.id === member.id ? member : item)) : [...current, member]));
@@ -818,7 +1036,7 @@ export function BoardScreen({ boardId }: { boardId: string }) {
                   if (!email) return;
                   setShareBusy(true);
                   api
-                    .invite(board.workspaceId, email, "member")
+                    .invite(board.workspaceId, email, "member", board.id)
                     .then((member) => {
                       setInviteEmail("");
                       setExtraMembers((current) =>
@@ -835,6 +1053,10 @@ export function BoardScreen({ boardId }: { boardId: string }) {
                   {shareBusy ? "Sending..." : "Send invite"}
                 </Button>
               </form>
+            </section>
+            <section>
+              <h3 className="text-sm font-semibold">Who can open this board</h3>
+              <p className="mt-1 text-sm text-[#5e6c84]">Use Access to choose Member, Manager, or View only for this board only.</p>
             </section>
             <section>
               <h3 className="text-sm font-semibold">About this board</h3>
@@ -1005,7 +1227,7 @@ export function BoardScreen({ boardId }: { boardId: string }) {
           key={openCard.id}
           card={openCard}
           lists={live.lists}
-          members={members}
+          members={tagPeople}
           comments={live.comments}
           role={role}
           currentUserId={auth.user.id}
@@ -1013,12 +1235,14 @@ export function BoardScreen({ boardId }: { boardId: string }) {
           forgetMutation={live.forgetMutation}
           onCard={(card: Card) => live.setLists((current) => upsertCard(current, card))}
           onReviewed={(card) => {
-            if (card.approval === "approved") setView("approved");
+            if (card.approval === "approved" && card.assigneeIds.length > 0) setView("approved");
             if (card.approval === "finalized") setView("finalized");
           }}
           onComments={live.setComments}
           canDelete={isAdmin}
           canReview={canReview}
+          canGive={canGive}
+          canManage={canGive}
           locked={locked}
           onClose={() => live.setOpenCardId(null)}
           onCopied={(card) => {
@@ -1065,4 +1289,136 @@ function CardQueryOpener({
   }, [cardQuery, lists, loading, setOpenCardId]);
 
   return null;
+}
+
+function EmergencyMemberForm({
+  fromWhom,
+  note,
+  startedAt,
+  minutes,
+  busy,
+  tasks,
+  onFromWhom,
+  onNote,
+  onStartedAt,
+  onMinutes,
+  onSubmit,
+}: {
+  fromWhom: string;
+  note: string;
+  startedAt: string;
+  minutes: string;
+  busy: boolean;
+  tasks: Card[];
+  onFromWhom: (value: string) => void;
+  onNote: (value: string) => void;
+  onStartedAt: (value: string) => void;
+  onMinutes: (value: string) => void;
+  onSubmit: () => void;
+}) {
+  const taken = Number(minutes);
+  const canPreview = Number.isFinite(taken) && taken > 0;
+  return (
+    <form
+      className="flex flex-col gap-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSubmit();
+      }}
+    >
+      <p className="text-sm text-[#44546f]">
+        If someone gives you a task or emergency work, write who it was from, when, and how long it took. Only the super admin can see this form.
+      </p>
+      <label className="text-xs font-semibold text-[#44546f]">
+        From whom
+        <input
+          value={fromWhom}
+          onChange={(event) => onFromWhom(event.target.value)}
+          placeholder="Name of the person"
+          className="mt-1 w-full rounded-md border border-[#dfe1e6] px-2.5 py-1.5 text-sm font-normal"
+        />
+      </label>
+      <label className="text-xs font-semibold text-[#44546f]">
+        What work
+        <textarea
+          value={note}
+          onChange={(event) => onNote(event.target.value)}
+          rows={3}
+          placeholder="What did they ask you to do?"
+          className="mt-1 w-full resize-none rounded-md border border-[#dfe1e6] px-2.5 py-1.5 text-sm font-normal"
+        />
+      </label>
+      <label className="text-xs font-semibold text-[#44546f]">
+        Date and time
+        <input
+          type="datetime-local"
+          value={startedAt}
+          onChange={(event) => onStartedAt(event.target.value)}
+          className="mt-1 w-full rounded-md border border-[#dfe1e6] px-2.5 py-1.5 text-sm font-normal"
+        />
+      </label>
+      <label className="text-xs font-semibold text-[#44546f]">
+        How many minutes it took
+        <input
+          value={minutes}
+          onChange={(event) => onMinutes(event.target.value.replace(/[^\d]/g, "").slice(0, 4))}
+          inputMode="numeric"
+          placeholder="30"
+          className="mt-1 w-full rounded-md border border-[#dfe1e6] px-2.5 py-1.5 text-sm font-normal"
+        />
+      </label>
+      {tasks.length > 0 && canPreview ? (
+        <div className="rounded-md bg-[#f7f8f9] p-2.5 text-sm text-[#172b4d]">
+          <p className="text-xs font-semibold text-[#44546f]">Your current task time will move by {formatMinutes(taken)}</p>
+          <ul className="mt-1 space-y-1">
+            {tasks.map((card) => (
+              <li key={card.id}>
+                {card.title}: {formatDue(card.dueDate || "")} → {formatDue(addMinutesToDue(card.dueDate || "", taken))}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : (
+        <p className="text-xs text-[#5e6c84]">If you already have a timed task, its due time moves by the minutes you enter.</p>
+      )}
+      <button
+        type="submit"
+        disabled={busy || !fromWhom.trim() || !note.trim() || !startedAt || !canPreview}
+        className="rounded-md bg-[#0c66e4] px-3 py-2 text-sm font-medium text-white disabled:opacity-40"
+      >
+        {busy ? "Sending…" : "Send to super admin"}
+      </button>
+    </form>
+  );
+}
+
+function EmergencyAdminList({ logs }: { logs: EmergencyLog[] }) {
+  if (logs.length === 0) {
+    return <p className="text-sm text-[#44546f]">No emergency work has been sent yet.</p>;
+  }
+  return (
+    <ul className="flex flex-col gap-2">
+      {[...logs].reverse().map((log) => (
+        <li key={log.id} className="rounded-md border border-[#dfe1e6] p-2.5 text-sm">
+          <p className="font-semibold text-[#172b4d]">
+            {log.userName} · {formatMinutes(log.minutes)}
+          </p>
+          <p className="mt-1 text-[#44546f]">From {log.fromWhom}</p>
+          <p className="mt-1 text-[#172b4d]">{log.note}</p>
+          <p className="mt-1 text-xs text-[#5e6c84]">{log.startedAt ? formatDue(log.startedAt) : ""}</p>
+          {log.shifted.length > 0 ? (
+            <ul className="mt-2 space-y-0.5 text-xs text-[#44546f]">
+              {log.shifted.map((item) => (
+                <li key={item.cardId}>
+                  {item.title}: {formatDue(item.fromDue)} → {formatDue(item.toDue)}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-2 text-xs text-[#5e6c84]">No open timed task was moved.</p>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
 }

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import mongoose from "mongoose";
 import { ensureAdminWorkspace } from "../admin";
-import { requireUser } from "../access";
+import { canAccessBoard, grantBoardAccess, requireUser } from "../access";
 import { mongoReady } from "../db";
 import { verifyFirebaseToken } from "../firebase";
 import { asyncHandler, bodyOf, HttpError } from "../http";
@@ -113,7 +113,7 @@ authRouter.get(
     res.json(
       cards.flatMap((card) => {
         const board = boardById.get(String(card.boardId));
-        if (!board || !allowed.has(String(board.workspaceId)) || !listById.has(String(card.listId))) return [];
+        if (!board || !allowed.has(String(board.workspaceId)) || !listById.has(String(card.listId)) || !canAccessBoard(user, board)) return [];
         const updated = card.get("updatedAt");
         return [
           {
@@ -137,6 +137,9 @@ async function acceptPendingInvites(userId: mongoose.Types.ObjectId, email: stri
   for (const row of pending) {
     row.userId = userId;
     row.status = "active";
+    await row.save();
+    await grantBoardAccess(String(userId), row.pendingBoardIds || []);
+    row.pendingBoardIds = [];
     await row.save();
     const workspace = await WorkspaceModel.findById(row.workspaceId);
     if (workspace) {

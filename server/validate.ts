@@ -184,7 +184,7 @@ export async function activeMemberIds(workspaceId: string, ids: string[]): Promi
   const members = await MembershipModel.find({
     workspaceId,
     status: "active",
-    role: "member",
+    role: { $in: ["member", "manager", "admin", "owner"] },
     userId: { $in: unique },
   }).select("userId");
   return members.map((member) => String(member.userId));
@@ -199,7 +199,7 @@ export async function parseAssignees(value: unknown, workspaceId: string): Promi
   const members = await MembershipModel.find({
     workspaceId,
     status: "active",
-    role: "member",
+    role: { $in: ["member", "manager", "admin", "owner"] },
     userId: { $in: ids },
   }).select("userId");
   if (members.length !== ids.length) throw new HttpError(400, "Only invited members who have joined can be tagged.");

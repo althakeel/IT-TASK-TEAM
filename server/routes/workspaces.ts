@@ -3,7 +3,7 @@ import { Router } from "express";
 import type { Role } from "../../shared/types";
 import { isAdminEmail } from "../admin";
 import { assertAdmin } from "../guards";
-import { requireUser, requireWorkspace, roleAtLeast } from "../access";
+import { canAccessBoard, grantBoardAccess, requireUser, requireWorkspace, roleAtLeast } from "../access";
 import { asyncHandler, bodyOf, HttpError, isDuplicateKey, param } from "../http";
 import { BoardModel, MembershipModel, WorkspaceModel } from "../models";
 import { boardJson, membershipJson, membershipsForWorkspace } from "../serialize";
@@ -31,6 +31,7 @@ workspaceRouter.get(
     const countByWorkspace = new Map(memberCounts.map((row) => [String(row._id), row.count]));
     const boardsByWorkspace = new Map<string, ReturnType<typeof boardJson>[]>();
     for (const board of boards) {
+      if (!canAccessBoard(user, board)) continue;
       const key = String(board.workspaceId);
       const list = boardsByWorkspace.get(key) || [];
       list.push(boardJson(board));
@@ -88,7 +89,7 @@ workspaceRouter.get(
       name: workspace.name,
       role: membership.role,
       members,
-      boards: boards.map((board) => boardJson(board)),
+      boards: boards.filter((board) => canAccessBoard(user, board)).map((board) => boardJson(board)),
     });
   }),
 );
@@ -131,9 +132,21 @@ workspaceRouter.post(
     const body = bodyOf(req);
     const email = assertEmail(body.email);
     if (isAdminEmail(email)) throw new HttpError(400, "That email is already the admin.");
+    const boardId = typeof body.boardId === "string" ? body.boardId : "";
+    if (boardId) {
+      const board = await BoardModel.findById(boardId);
+      if (!board || String(board.workspaceId) !== workspaceId) throw new HttpError(404, "Board not found.");
+    }
     const role = "member" as const;
     const existing = await MembershipModel.findOne({ workspaceId, email });
-    if (existing?.status === "active") throw new HttpError(409, "That person is already in the workspace.");
+    if (existing?.status === "active") {
+      if (boardId && existing.userId) {
+        await grantBoardAccess(String(existing.userId), [boardId]);
+        res.json({ ...membershipJson(existing, undefined, true), emailSent: false });
+        return;
+      }
+      throw new HttpError(409, "That person is already in the workspace.");
+    }
     const membership = existing
       ? existing
       : await MembershipModel.create({
@@ -148,8 +161,12 @@ workspaceRouter.post(
         });
     if (!membership.inviteToken) {
       membership.inviteToken = randomBytes(24).toString("hex");
-      await membership.save();
     }
+    if (boardId) {
+      const pending = (membership.pendingBoardIds || []).map((id) => String(id));
+      if (!pending.includes(boardId)) membership.set("pendingBoardIds", [...pending, boardId]);
+    }
+    await membership.save();
     const emailSent = await sendInviteEmail({
       to: email,
       workspaceName: workspace.name,
@@ -165,11 +182,12 @@ workspaceRouter.patch(
   asyncHandler(async (req, res) => {
     const user = await requireUser(req);
     const workspaceId = param(req.params.workspaceId);
-    await requireWorkspace(String(user._id), workspaceId, "owner");
+    await requireWorkspace(String(user._id), workspaceId);
+    assertAdmin(user);
     const target = await MembershipModel.findOne({ _id: param(req.params.membershipId), workspaceId });
     if (!target) throw new HttpError(404, "Member not found.");
     if (target.role === "owner") throw new HttpError(400, "The owner role cannot be changed.");
-    target.role = assertRole(bodyOf(req).role, ["admin", "member"]);
+    target.role = assertRole(bodyOf(req).role, ["manager", "member"]);
     await target.save();
     const members = await membershipsForWorkspace(workspaceId, true);
     const updated = members.find((member) => member.id === String(target._id));
@@ -238,6 +256,9 @@ workspaceRouter.post(
     }
     row.userId = user._id;
     row.status = "active";
+    await row.save();
+    await grantBoardAccess(String(user._id), row.pendingBoardIds || []);
+    row.pendingBoardIds = [];
     await row.save();
     res.json({ workspaceId: String(workspace._id), workspaceName: workspace.name });
   }),

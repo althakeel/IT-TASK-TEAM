@@ -1,4 +1,19 @@
 export function apiUrl(): string {
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    // Local Next.js rewrites /api to the Express server, so any localhost port works.
+    if (host === "localhost" || host === "127.0.0.1") return "";
+    // Production nginx already serves /api on the same host as the app.
+    return window.location.origin;
+  }
+  return process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
+}
+
+export function socketUrl(): string {
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (host !== "localhost" && host !== "127.0.0.1") return window.location.origin;
+  }
   return process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
 }
 

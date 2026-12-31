@@ -13,7 +13,7 @@ export type MentionPerson = {
 
 export function mentionPeople(members: Membership[]): MentionPerson[] {
   return members
-    .filter((member) => member.status === "active" && member.role === "member" && member.userId)
+    .filter((member) => member.status === "active" && member.userId)
     .map((member) => ({
       userId: member.userId as string,
       name: member.name || member.email,

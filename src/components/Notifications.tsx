@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { io, type Socket } from "socket.io-client";
 import type { AppNotification } from "@shared/types";
 import { api } from "@/lib/api";
-import { apiUrl } from "@/lib/config";
+import { socketUrl } from "@/lib/config";
 import { useAuth } from "@/lib/auth-context";
 import { getFirebaseAuth } from "@/lib/firebase";
 import { formatWhen } from "@/lib/format";
@@ -43,7 +43,7 @@ export function NotificationBell({ light = false }: { light?: boolean }) {
     let cancelled = false;
     current.getIdToken().then((token) => {
       if (cancelled) return;
-      socket = io(apiUrl(), { auth: { token } });
+      socket = io(socketUrl(), { auth: { token } });
       socket.on("notification", (notification: AppNotification) => {
         setItems((currentItems) => {
           if (currentItems.some((item) => item.id === notification.id)) return currentItems;

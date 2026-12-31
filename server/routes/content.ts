@@ -1,7 +1,7 @@
 import { Router } from "express";
 import mongoose from "mongoose";
 import { adminEmail, isAdminEmail } from "../admin";
-import { requireBoard, requireUser } from "../access";
+import { assertCanEditBoard, canGiveTasks, canManageBoard, requireBoard, requireUser } from "../access";
 import { assertAdmin, assertCanViewCard } from "../guards";
 import { randomUUID } from "crypto";
 import { asyncHandler, bodyOf, clientMutationId, HttpError, param } from "../http";
@@ -60,8 +60,10 @@ contentRouter.post(
   "/boards/:boardId/lists",
   asyncHandler(async (req, res) => {
     const user = await requireUser(req);
-    const { board } = await requireBoard(String(user._id), param(req.params.boardId));
+    const { board, membership } = await requireBoard(String(user._id), param(req.params.boardId));
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
+    if (!canGiveTasks(user, membership.role, board)) throw new HttpError(403, "Only a manager or the super admin can add a list.");
     const body = bodyOf(req);
     const title = cleanName(body.title, "List title", 120);
     const list = await ListModel.create({
@@ -83,6 +85,7 @@ contentRouter.patch(
     if (!list || deletedDate(list)) throw new HttpError(404, "List not found.");
     const { board } = await requireBoard(String(user._id), String(list.boardId));
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
     const body = bodyOf(req);
     let moved = false;
     if (body.title !== undefined) list.title = cleanName(body.title, "List title", 120);
@@ -120,6 +123,7 @@ contentRouter.delete(
     const { board } = await requireBoard(String(user._id), String(list.boardId));
     assertAdmin(user);
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
     const boardId = String(list.boardId);
     const listId = String(list._id);
     list.set("deletedAt", new Date());
@@ -135,10 +139,14 @@ contentRouter.post(
     const user = await requireUser(req);
     const list = await ListModel.findById(param(req.params.listId));
     if (!list || deletedDate(list)) throw new HttpError(404, "List not found.");
-    const { board } = await requireBoard(String(user._id), String(list.boardId));
+    const { board, membership } = await requireBoard(String(user._id), String(list.boardId));
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
+    if (!canGiveTasks(user, membership.role, board)) throw new HttpError(403, "Only a manager or the super admin can add a task.");
     const body = bodyOf(req);
-    const assigneeIds = isAdminEmail(user.email) ? [] : [user._id];
+    const isAdmin = isAdminEmail(user.email);
+    const chosen = isAdmin && Array.isArray(body.assigneeIds) ? await parseAssignees(body.assigneeIds, String(board.workspaceId)) : [];
+    const assigneeIds = isAdmin ? chosen.map((id) => String(id)) : [];
     const card = await CardModel.create({
       listId: list._id,
       boardId: list.boardId,
@@ -188,8 +196,10 @@ contentRouter.post(
     const user = await requireUser(req);
     const list = await ListModel.findById(param(req.params.listId));
     if (!list || deletedDate(list)) throw new HttpError(404, "List not found.");
-    const { board } = await requireBoard(String(user._id), String(list.boardId));
+    const { board, membership } = await requireBoard(String(user._id), String(list.boardId));
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
+    if (!isAdminEmail(user.email)) throw new HttpError(403, "Only the super admin can choose who will do this task.");
     const body = bodyOf(req);
     const title = cleanName(body.title, "Task title", 200);
     const description = typeof body.description === "string" ? body.description.trim().slice(0, 10000) : "";
@@ -198,8 +208,8 @@ contentRouter.post(
     const links = referenceUrl
       ? [{ id: randomUUID(), title: "Reference", url: referenceUrl.startsWith("http") ? referenceUrl : `https://${referenceUrl}` }]
       : [];
-    const rawAssignees = Array.isArray(body.assigneeIds) ? body.assigneeIds.map(String).filter(Boolean) : [];
-    const assigneeIds = [...new Set(rawAssignees)].filter((id) => id !== String(user._id));
+    const parsedAssignees = Array.isArray(body.assigneeIds) ? await parseAssignees(body.assigneeIds, String(board.workspaceId)) : [];
+    const assigneeIds = parsedAssignees.map((id) => String(id)).filter((id) => id !== String(user._id));
     const rawChecklist = Array.isArray(body.checklist)
       ? body.checklist
           .map((item) => (typeof item === "string" ? item.trim().slice(0, 300) : ""))
@@ -267,11 +277,15 @@ contentRouter.post(
     const user = await requireUser(req);
     const card = await CardModel.findById(param(req.params.cardId));
     if (!card || deletedDate(card)) throw new HttpError(404, "Card not found.");
-    const { board } = await requireBoard(String(user._id), String(card.boardId));
-    assertCanViewCard(user, card);
+    const { board, membership } = await requireBoard(String(user._id), String(card.boardId));
+    assertCanViewCard(user, card, board);
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
     const body = bodyOf(req);
     const action = typeof body.action === "string" ? body.action : "";
+    if (action === "give" && !isAdminEmail(user.email)) {
+      throw new HttpError(403, "Only the super admin can choose who will do this task.");
+    }
     const userId = String(user._id);
     const isAdmin = isAdminEmail(user.email);
     const isGiver = card.handoff ? String(card.handoff.fromUserId) === userId : String(card.createdBy) === userId;
@@ -492,10 +506,29 @@ contentRouter.patch(
     const user = await requireUser(req);
     const card = await CardModel.findById(param(req.params.cardId));
     if (!card || deletedDate(card)) throw new HttpError(404, "Card not found.");
-    const { board } = await requireBoard(String(user._id), String(card.boardId));
-    assertCanViewCard(user, card);
+    const { board, membership } = await requireBoard(String(user._id), String(card.boardId));
+    assertCanViewCard(user, card, board);
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
     const body = bodyOf(req);
+    const manage = canManageBoard(user, membership.role, board);
+    const acceptedMember =
+      card.handoff?.status === "accepted" && (card.assigneeIds || []).some((id) => String(id) === String(user._id));
+    if (!manage) {
+      const keys = Object.keys(body).filter((key) => key !== "clientMutationId");
+      const onlyWork = keys.every((key) => key === "checklist" || key === "listId" || key === "position");
+      if (!acceptedMember || !onlyWork) {
+        throw new HttpError(403, "Only the super admin or a manager can edit this task. Send a request if you need a change.");
+      }
+      if (body.checklist !== undefined) {
+        const next = parseChecklist(body.checklist);
+        const current = card.checklist || [];
+        const sameItems =
+          next.length === current.length &&
+          next.every((item, index) => item.id === current[index].id && item.text === current[index].text);
+        if (!sameItems) throw new HttpError(403, "You can tick checklist items. Ask a manager to add or change them.");
+      }
+    }
     const beforeAssignees = card.assigneeIds.map((id) => String(id));
     const beforeTitle = card.title;
     const beforeDue = card.dueDate || null;
@@ -513,12 +546,24 @@ contentRouter.patch(
     if (body.checklist !== undefined) card.set("checklist", parseChecklist(body.checklist));
     if (body.links !== undefined) card.set("links", parseLinks(body.links));
     if (body.assigneeIds !== undefined) {
-      if (!canChangeGivenAssignees(user, card)) {
-        throw new HttpError(403, "Only the person who gave this task can change who it is given to.");
+      if (!isAdminEmail(user.email)) {
+        throw new HttpError(403, "Only the super admin can choose who will do this task.");
       }
-      card.set("assigneeIds", await parseAssignees(body.assigneeIds, String(board.workspaceId)));
+      if (card.approval === "pending" || card.approval === "rejected") {
+        throw new HttpError(403, "Approve this task first. Then choose who will do it.");
+      }
+      const nextAssignees = await parseAssignees(body.assigneeIds, String(board.workspaceId));
+      const allowed = new Set((board.memberIds || []).map((id) => String(id)));
+      if (allowed.size > 0 && nextAssignees.some((id) => !allowed.has(String(id)))) {
+        throw new HttpError(400, "Only people with access to this board can be tagged.");
+      }
+      const viewers = new Set((board.viewerIds || []).map((id) => String(id)));
+      if (nextAssignees.some((id) => viewers.has(String(id)))) {
+        throw new HttpError(400, "View-only people cannot be tagged on a task.");
+      }
+      card.set("assigneeIds", nextAssignees);
     }
-    if (Array.isArray(body.mentionIds) && canChangeGivenAssignees(user, card)) {
+    if (Array.isArray(body.mentionIds) && isAdminEmail(user.email) && card.approval !== "pending" && card.approval !== "rejected") {
       const extra = await activeMemberIds(String(board.workspaceId), body.mentionIds.map(String));
       const merged = [...new Set([...card.assigneeIds.map((id) => String(id)), ...extra])];
       card.set(
@@ -652,6 +697,7 @@ contentRouter.post(
     if (!card || deletedDate(card)) throw new HttpError(404, "Card not found.");
     const { board } = await requireBoard(String(user._id), String(card.boardId));
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
     const decision = bodyOf(req).decision;
     const givenTask = Boolean(card.handoff);
     if (decision === "finalized") {
@@ -703,6 +749,100 @@ contentRouter.post(
   }),
 );
 
+contentRouter.post(
+  "/cards/:cardId/change-request",
+  asyncHandler(async (req, res) => {
+    const user = await requireUser(req);
+    const card = await CardModel.findById(param(req.params.cardId));
+    if (!card || deletedDate(card)) throw new HttpError(404, "Card not found.");
+    const { board } = await requireBoard(String(user._id), String(card.boardId));
+    assertCanViewCard(user, card, board);
+    if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
+    const assigned = (card.assigneeIds || []).some((id) => String(id) === String(user._id));
+    if (!assigned) throw new HttpError(403, "Only the member who got this task can send a request.");
+    if (card.handoff && card.handoff.status === "pending_accept") {
+      throw new HttpError(403, "Accept the task first. Then you can send a request.");
+    }
+    if (card.changeRequest?.status === "pending") throw new HttpError(400, "A request is already waiting.");
+    const rawNote = bodyOf(req).note;
+    const note = typeof rawNote === "string" ? rawNote.trim().slice(0, 2000) : "";
+    if (!note) throw new HttpError(400, "Write what you want to add or change.");
+    card.set("changeRequest", {
+      note,
+      title: "",
+      description: "",
+      suggestions: "",
+      checklistItems: [],
+      linkTitle: "",
+      linkUrl: "",
+      status: "pending",
+      requestedBy: user._id,
+      requestedByName: user.name || user.email,
+      requestedAt: new Date().toISOString(),
+    });
+    pushHistory(card, user, "Change requested", note);
+    await card.save();
+    const dto = cardJson(card);
+    emitBoard(dto.boardId, "card:updated", { card: dto });
+    const adminId = await adminUserId();
+    if (adminId) {
+      await notifyUsers({
+        recipientIds: [adminId],
+        actorId: String(user._id),
+        title: "Member request",
+        body: `${user.name || user.email} sent a request on “${dto.title}”: ${note}`,
+        boardId: dto.boardId,
+        cardId: dto.id,
+      });
+    }
+    res.json(dto);
+  }),
+);
+
+contentRouter.post(
+  "/cards/:cardId/change-request/review",
+  asyncHandler(async (req, res) => {
+    const user = await requireUser(req);
+    const card = await CardModel.findById(param(req.params.cardId));
+    if (!card || deletedDate(card)) throw new HttpError(404, "Card not found.");
+    const { board } = await requireBoard(String(user._id), String(card.boardId));
+    assertCanViewCard(user, card, board);
+    if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
+    if (!isAdminEmail(user.email)) {
+      throw new HttpError(403, "Only the super admin can review this request.");
+    }
+    if (!card.changeRequest || card.changeRequest.status !== "pending") {
+      throw new HttpError(400, "No pending change request.");
+    }
+    const decision = bodyOf(req).decision;
+    if (decision !== "approved" && decision !== "rejected") throw new HttpError(400, "Choose approve or reject.");
+    card.changeRequest.status = decision;
+    if (decision === "approved") {
+      const extra = card.changeRequest.note;
+      card.suggestions = [card.suggestions || "", extra].filter(Boolean).join("\n");
+    }
+    card.markModified("changeRequest");
+    pushHistory(card, user, decision === "approved" ? "Change request approved" : "Change request rejected", card.changeRequest.note);
+    await card.save();
+    const dto = cardJson(card);
+    emitBoard(dto.boardId, "card:updated", { card: dto });
+    await notifyUsers({
+      recipientIds: [String(card.changeRequest.requestedBy)],
+      actorId: String(user._id),
+      title: decision === "approved" ? "Change request approved" : "Change request rejected",
+      body:
+        decision === "approved"
+          ? `${user.name || user.email} approved your request on “${dto.title}”.`
+          : `${user.name || user.email} rejected your request on “${dto.title}”.`,
+      boardId: dto.boardId,
+      cardId: dto.id,
+    });
+    res.json(dto);
+  }),
+);
+
 contentRouter.delete(
   "/cards/:cardId",
   asyncHandler(async (req, res) => {
@@ -712,6 +852,7 @@ contentRouter.delete(
     const { board } = await requireBoard(String(user._id), String(card.boardId));
     assertAdmin(user);
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
     const payload = {
       clientMutationId: clientMutationId(bodyOf(req)),
       cardId: String(card._id),
@@ -730,9 +871,15 @@ contentRouter.post(
     const user = await requireUser(req);
     const card = await CardModel.findById(param(req.params.cardId));
     if (!card || deletedDate(card)) throw new HttpError(404, "Card not found.");
-    const { board } = await requireBoard(String(user._id), String(card.boardId));
-    assertCanViewCard(user, card);
+    const { board, membership } = await requireBoard(String(user._id), String(card.boardId));
+    assertCanViewCard(user, card, board);
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
+    const acceptedMember =
+      card.handoff?.status === "accepted" && (card.assigneeIds || []).some((id) => String(id) === String(user._id));
+    if (!canManageBoard(user, membership.role, board) && !acceptedMember) {
+      throw new HttpError(403, "Only the assigned member, a manager, or the super admin can add time.");
+    }
     const body = bodyOf(req);
     const minutes = Number(body.minutes);
     if (!Number.isFinite(minutes) || minutes < 1 || minutes > 24 * 60) {
@@ -763,8 +910,9 @@ contentRouter.delete(
     const card = await CardModel.findById(param(req.params.cardId));
     if (!card || deletedDate(card)) throw new HttpError(404, "Card not found.");
     const { board } = await requireBoard(String(user._id), String(card.boardId));
-    assertCanViewCard(user, card);
+    assertCanViewCard(user, card, board);
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
     const logId = param(req.params.logId);
     const entry = (card.timeLogs || []).find((item) => item.id === logId);
     if (!entry) throw new HttpError(404, "Time entry not found.");
@@ -787,9 +935,15 @@ contentRouter.post(
     const user = await requireUser(req);
     const card = await CardModel.findById(param(req.params.cardId));
     if (!card || deletedDate(card)) throw new HttpError(404, "Card not found.");
-    const { board } = await requireBoard(String(user._id), String(card.boardId));
-    assertCanViewCard(user, card);
+    const { board, membership } = await requireBoard(String(user._id), String(card.boardId));
+    assertCanViewCard(user, card, board);
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
+    const acceptedMember =
+      card.handoff?.status === "accepted" && (card.assigneeIds || []).some((id) => String(id) === String(user._id));
+    if (!canManageBoard(user, membership.role, board) && !acceptedMember) {
+      throw new HttpError(403, "Only the assigned member, a manager, or the super admin can upload work.");
+    }
     if (card.attachments.length >= 20) throw new HttpError(400, "A card can have up to 20 attachments.");
     const body = bodyOf(req);
     card.attachments.push(parseAttachment(body));
@@ -817,6 +971,7 @@ contentRouter.delete(
     const { board } = await requireBoard(String(user._id), String(card.boardId));
     assertAdmin(user);
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
     const attachmentId = param(req.params.attachmentId);
     const current = card.attachments.find((file) => file.id === attachmentId);
     if (!current) throw new HttpError(404, "Attachment not found.");
@@ -851,8 +1006,8 @@ contentRouter.get(
     const user = await requireUser(req);
     const card = await CardModel.findById(param(req.params.cardId));
     if (!card || deletedDate(card)) throw new HttpError(404, "Card not found.");
-    await requireBoard(String(user._id), String(card.boardId));
-    assertCanViewCard(user, card);
+    const { board } = await requireBoard(String(user._id), String(card.boardId));
+    assertCanViewCard(user, card, board);
     const comments = await CommentModel.find({ cardId: card._id }).sort({ createdAt: 1 });
     const authors = await UserModel.find({ _id: { $in: comments.map((comment) => comment.authorId) } });
     const byId = new Map(authors.map((author) => [String(author._id), author]));
@@ -867,8 +1022,9 @@ contentRouter.post(
     const card = await CardModel.findById(param(req.params.cardId));
     if (!card || deletedDate(card)) throw new HttpError(404, "Card not found.");
     const { board } = await requireBoard(String(user._id), String(card.boardId));
-    assertCanViewCard(user, card);
+    assertCanViewCard(user, card, board);
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
     const body = bodyOf(req);
     const channel = body.channel === "chat" ? "chat" : "comment";
     const text = typeof body.text === "string" ? body.text.trim().slice(0, 4000) : "";
@@ -932,6 +1088,7 @@ contentRouter.delete(
     const { board } = await requireBoard(String(user._id), String(comment.boardId));
     assertAdmin(user);
     if (board.closed) throw new HttpError(403, "This board is closed.");
+    assertCanEditBoard(user, board);
     const card = await CardModel.findById(comment.cardId);
     const payload = {
       clientMutationId: clientMutationId(bodyOf(req)),

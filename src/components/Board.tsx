@@ -288,6 +288,7 @@ export function Board({
       createdAt: new Date().toISOString(),
       approval: null,
       handoff: null,
+      changeRequest: null,
       location: "",
     };
     setLists((prev) => prev.map((item) => (item.id === listId ? { ...item, cards: [...item.cards, optimistic] } : item)));

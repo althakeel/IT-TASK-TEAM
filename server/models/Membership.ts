@@ -5,9 +5,10 @@ const membershipSchema = new Schema(
     workspaceId: { type: Schema.Types.ObjectId, ref: "Workspace", required: true },
     userId: { type: Schema.Types.ObjectId, ref: "User" },
     email: { type: String, required: true, lowercase: true, trim: true },
-    role: { type: String, enum: ["owner", "admin", "member"], required: true },
+    role: { type: String, enum: ["owner", "admin", "manager", "member"], required: true },
     status: { type: String, enum: ["pending", "active"], required: true },
     inviteToken: { type: String },
+    pendingBoardIds: { type: [{ type: Schema.Types.ObjectId, ref: "Board" }], default: [] },
   },
   { timestamps: true, versionKey: false },
 );

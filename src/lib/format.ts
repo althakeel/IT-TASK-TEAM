@@ -12,6 +12,25 @@ export function dueToInput(due: string): string {
   return hasDueTime(due) ? due.slice(0, 16) : `${dueDay(due)}T09:00`;
 }
 
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/** Add minutes to a due value. Date-only values start from 23:59 on that day. */
+export function addMinutesToDue(due: string, minutes: number): string {
+  const [year, month, day] = dueDay(due).split("-").map(Number);
+  const hh = hasDueTime(due) ? Number(due.slice(11, 13)) : 23;
+  const mm = hasDueTime(due) ? Number(due.slice(14, 16)) : 59;
+  const date = new Date(year, month - 1, day, hh || 0, mm || 0, 0, 0);
+  date.setMinutes(date.getMinutes() + minutes);
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+export function nowDueInput(): string {
+  const date = new Date();
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
 /** Local timestamp (ms) for a due date or due date+time. Date-only values end at 23:59:59. */
 export function dueTimestamp(due: string): number {
   const [year, month, day] = dueDay(due).split("-").map(Number);

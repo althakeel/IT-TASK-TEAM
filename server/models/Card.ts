@@ -75,6 +75,23 @@ const handoffSchema = new Schema(
   { _id: false },
 );
 
+const changeRequestSchema = new Schema(
+  {
+    note: { type: String, default: "" },
+    title: { type: String, default: "" },
+    description: { type: String, default: "" },
+    suggestions: { type: String, default: "" },
+    checklistItems: { type: [String], default: [] },
+    linkTitle: { type: String, default: "" },
+    linkUrl: { type: String, default: "" },
+    status: { type: String, enum: ["pending", "approved", "rejected"], required: true },
+    requestedBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    requestedByName: { type: String, required: true },
+    requestedAt: { type: String, required: true },
+  },
+  { _id: false },
+);
+
 const historyEventSchema = new Schema(
   {
     id: { type: String, required: true },
@@ -106,6 +123,7 @@ const cardSchema = new Schema(
     createdBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
     approval: { type: String, enum: ["pending", "approved", "rejected", "finalized", null], default: null },
     handoff: { type: handoffSchema, default: null },
+    changeRequest: { type: changeRequestSchema, default: null },
     location: { type: String, default: "" },
     deletedAt: { type: Date, default: null },
   },

@@ -9,6 +9,7 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { fileKind } from "@/lib/board-state";
 import { errorMessage } from "@/lib/format";
+import { BoardAccessList } from "@/components/BoardAccessList";
 import { AppHeader, Avatar, Button, ErrorText, FullScreenSpinner, Modal, TextInput, Toast } from "@/components/ui";
 import { boardSurface } from "@/lib/board-style";
 
@@ -32,6 +33,9 @@ export function WorkspaceScreen() {
   const [gradient, setGradient] = useState("");
   const [coverFile, setCoverFile] = useState<File | null>(null);
   const [coverPreview, setCoverPreview] = useState("");
+  const [boardMemberIds, setBoardMemberIds] = useState<string[]>([]);
+  const [boardViewerIds, setBoardViewerIds] = useState<string[]>([]);
+  const [boardManagerIds, setBoardManagerIds] = useState<string[]>([]);
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const coverInput = useRef<HTMLInputElement>(null);
   const tileInput = useRef<HTMLInputElement>(null);
@@ -161,7 +165,16 @@ export function WorkspaceScreen() {
           <div className="mb-4 flex items-center justify-between">
             <h2 className="text-lg font-semibold">Boards</h2>
             {isAdmin ? (
-              <button type="button" className="text-sm font-medium text-[#0c66e4]" onClick={() => setCreating(true)}>
+              <button
+                type="button"
+                className="text-sm font-medium text-[#0c66e4]"
+                onClick={() => {
+                  setBoardMemberIds(auth.user?.id ? [auth.user.id] : []);
+                  setBoardViewerIds([]);
+                  setBoardManagerIds([]);
+                  setCreating(true);
+                }}
+              >
                 New board
               </button>
             ) : null}
@@ -215,7 +228,12 @@ export function WorkspaceScreen() {
             {isAdmin ? (
               <button
                 type="button"
-                onClick={() => setCreating(true)}
+                onClick={() => {
+                  setBoardMemberIds(auth.user?.id ? [auth.user.id] : []);
+                  setBoardViewerIds([]);
+                  setBoardManagerIds([]);
+                  setCreating(true);
+                }}
                 className="flex h-36 flex-col items-start justify-between rounded-2xl border border-dashed border-[#c3c9d4] bg-white p-4 text-left text-[#44546f] hover:border-[#0c66e4] hover:text-[#0c66e4]"
               >
                 <span className="grid h-10 w-10 place-items-center rounded-full bg-[#e9f2ff] text-xl text-[#0c66e4]">+</span>
@@ -249,11 +267,11 @@ export function WorkspaceScreen() {
                     </button>
                   ) : null}
                 </div>
-                {isOwner && member.role !== "owner" && member.status === "active" ? (
+                {isAdmin && member.role !== "owner" && member.status === "active" ? (
                   <select
-                    value={member.role}
+                    value={member.role === "manager" || member.role === "admin" ? "manager" : "member"}
                     onChange={(event) => {
-                      const nextRole = event.target.value === "admin" ? "admin" : "member";
+                      const nextRole = event.target.value === "manager" ? "manager" : "member";
                       api
                         .setRole(workspaceId, member.id, nextRole)
                         .then((updated) =>
@@ -264,11 +282,11 @@ export function WorkspaceScreen() {
                     className="rounded-full border border-[#dfe1e6] px-2 py-1 text-xs"
                   >
                     <option value="member">Member</option>
-                    <option value="admin">Admin</option>
+                    <option value="manager">Manager</option>
                   </select>
                 ) : (
                   <span className="rounded-full bg-[#f1f2f4] px-2 py-1 text-xs text-[#44546f] capitalize">
-                    {member.status === "pending" ? "Invited" : member.role}
+                    {member.status === "pending" ? "Invited" : member.role === "owner" ? "Super admin" : member.role === "manager" || member.role === "admin" ? "Manager" : "Member"}
                   </span>
                 )}
                 {member.role !== "owner" && (canAdmin || member.userId === auth.user?.id) ? (
@@ -345,6 +363,7 @@ export function WorkspaceScreen() {
       {creating ? (
         <Modal
           title="New board"
+          wide
           onClose={() => {
             resetCover();
             setCreating(false);
@@ -359,7 +378,7 @@ export function WorkspaceScreen() {
               setBusy(true);
               const backdrop = gradient && !coverFile ? gradient : "";
               api
-                .createBoard(detail.id, title, background, backdrop)
+                .createBoard(detail.id, title, background, backdrop, boardMemberIds, boardViewerIds, boardManagerIds)
                 .then(async (board) => {
                   if (!coverFile) return board;
                   try {
@@ -381,6 +400,41 @@ export function WorkspaceScreen() {
             }}
           >
             <TextInput value={boardTitle} onChange={(event) => setBoardTitle(event.target.value)} placeholder="Board title" autoFocus required />
+            <div>
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-sm font-medium">Who can open this board</p>
+                <button
+                  type="button"
+                  className="text-xs font-medium text-[#0c66e4]"
+                  onClick={() =>
+                    setBoardMemberIds(
+                      people.filter((member) => member.status === "active" && member.userId).map((member) => member.userId as string),
+                    )
+                  }
+                >
+                  Select all
+                </button>
+              </div>
+              <p className="mt-1 text-xs text-[#5e6c84]">Tap a person to give access. Then choose Member, Manager, or View only. You stay included.</p>
+              <div className="mt-2">
+                <BoardAccessList
+                  members={people}
+                  selectedIds={boardMemberIds}
+                  viewerIds={boardViewerIds}
+                  managerIds={boardManagerIds}
+                  lockedId={auth.user?.id}
+                  onToggle={(id) => {
+                    setBoardMemberIds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+                    setBoardViewerIds((current) => current.filter((item) => item !== id));
+                    setBoardManagerIds((current) => current.filter((item) => item !== id));
+                  }}
+                  onRole={(id, role) => {
+                    setBoardViewerIds((current) => (role === "viewer" ? (current.includes(id) ? current : [...current, id]) : current.filter((item) => item !== id)));
+                    setBoardManagerIds((current) => (role === "manager" ? (current.includes(id) ? current : [...current, id]) : current.filter((item) => item !== id)));
+                  }}
+                />
+              </div>
+            </div>
             <p className="text-sm font-medium">Color</p>
             <div className="flex flex-wrap gap-2">
               {BOARD_BACKGROUNDS.map((item) => (

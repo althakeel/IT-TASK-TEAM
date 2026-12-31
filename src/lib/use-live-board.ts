@@ -5,7 +5,7 @@ import { io, type Socket } from "socket.io-client";
 import { BOARD_EVENTS, type BoardDetail, type BoardSummary, type Comment, type List, type LiveEvent } from "@shared/types";
 import { api } from "@/lib/api";
 import { applyCommentEvent, applyListEvent } from "@/lib/board-state";
-import { apiUrl } from "@/lib/config";
+import { socketUrl } from "@/lib/config";
 import { getFirebaseAuth } from "@/lib/firebase";
 
 export function useLiveBoard(boardId: string, enabled: boolean, viewerId = "", viewerIsAdmin = false) {
@@ -26,6 +26,7 @@ export function useLiveBoard(boardId: string, enabled: boolean, viewerId = "", v
   const applyRef = useRef<(event: LiveEvent) => void>(() => undefined);
   const updateBoardRef = useRef<(board: BoardSummary) => void>(() => undefined);
   const viewerRef = useRef({ id: viewerId, admin: viewerIsAdmin });
+  const detailRef = useRef<BoardDetail | null>(null);
 
   const setLists = useCallback((updater: List[] | ((current: List[]) => List[])) => {
     const next = typeof updater === "function" ? updater(listsRef.current) : updater;
@@ -42,7 +43,8 @@ export function useLiveBoard(boardId: string, enabled: boolean, viewerId = "", v
         return;
       }
       const viewer = viewerRef.current;
-      if (!viewer.admin && (event.type === "card:created" || event.type === "card:updated" || event.type === "card:moved")) {
+      const viewOnly = Boolean(detailRef.current?.board.viewerIds?.includes(viewer.id));
+      if (!viewer.admin && !viewOnly && (event.type === "card:created" || event.type === "card:updated" || event.type === "card:moved")) {
         const visible =
           event.card.assigneeIds.includes(viewer.id) ||
           event.card.createdBy === viewer.id ||
@@ -106,7 +108,11 @@ export function useLiveBoard(boardId: string, enabled: boolean, viewerId = "", v
   }, []);
 
   const updateBoard = useCallback((board: BoardSummary) => {
-    setDetail((current) => (current ? { ...current, board } : current));
+    setDetail((current) => {
+      const next = current ? { ...current, board } : current;
+      detailRef.current = next;
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -118,6 +124,7 @@ export function useLiveBoard(boardId: string, enabled: boolean, viewerId = "", v
   const refresh = useCallback(async () => {
     if (!enabled) return;
     const data = await api.board(boardId);
+    detailRef.current = data;
     setDetail(data);
     setLists(data.lists);
     loadedRef.current = true;
@@ -136,6 +143,7 @@ export function useLiveBoard(boardId: string, enabled: boolean, viewerId = "", v
       .board(boardId)
       .then((data) => {
         if (cancelled) return;
+        detailRef.current = data;
         setDetail(data);
         setLists(data.lists);
         loadedRef.current = true;
@@ -185,7 +193,7 @@ export function useLiveBoard(boardId: string, enabled: boolean, viewerId = "", v
 
     current.getIdToken().then((token) => {
       if (cancelled) return;
-      socket = io(apiUrl(), { auth: { token } });
+      socket = io(socketUrl(), { auth: { token } });
       socket.on("connect", () => {
         socket?.emit("board:join", boardId, (joinError?: string) => {
           setConnected(!joinError);

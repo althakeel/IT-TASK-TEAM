@@ -1,4 +1,5 @@
 import { isAdminEmail } from "./admin";
+import { isBoardViewer } from "./access";
 import { HttpError } from "./http";
 import { BoardModel, type BoardDoc, type UserDoc } from "./models";
 
@@ -25,8 +26,10 @@ export function canViewCard(
     approval?: string | null;
     handoff?: { fromUserId?: unknown } | null;
   },
+  board?: { viewerIds?: unknown[] | null } | null,
 ): boolean {
   if (canSeeEveryCard(user)) return true;
+  if (board && isBoardViewer(user, board)) return true;
   const userId = String(user._id);
   if (isAssigned(card.assigneeIds || [], userId)) return true;
   if (card.handoff && String(card.handoff.fromUserId || "") === userId) return true;
@@ -43,8 +46,9 @@ export function assertCanViewCard(
     approval?: string | null;
     handoff?: { fromUserId?: unknown } | null;
   },
+  board?: { viewerIds?: unknown[] | null } | null,
 ): void {
-  if (!canViewCard(user, card)) throw new HttpError(404, "Card not found.");
+  if (!canViewCard(user, card, board)) throw new HttpError(404, "Card not found.");
 }
 
 export async function assertBoardOpen(boardId: string): Promise<BoardDoc> {

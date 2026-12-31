@@ -23,7 +23,26 @@ import { startTimeAlertJob } from "./time-alerts";
 const app = express();
 const origin = process.env.CLIENT_ORIGIN || "http://localhost:3000";
 
-app.use(cors({ origin, credentials: true }));
+function allowedOrigin(requestOrigin: string | undefined): boolean {
+  if (!requestOrigin) return true;
+  const allowed = origin.split(",").map((value) => value.trim()).filter(Boolean);
+  if (allowed.includes(requestOrigin)) return true;
+  try {
+    const url = new URL(requestOrigin);
+    return (url.hostname === "localhost" || url.hostname === "127.0.0.1") && (url.protocol === "http:" || url.protocol === "https:");
+  } catch {
+    return false;
+  }
+}
+
+app.use(
+  cors({
+    origin: (requestOrigin, callback) => {
+      callback(null, allowedOrigin(requestOrigin));
+    },
+    credentials: true,
+  }),
+);
 app.use(express.json({ limit: "1mb" }));
 
 app.get("/", (_req, res) => {
@@ -80,7 +99,12 @@ app.use((error: unknown, _req: express.Request, res: express.Response, next: exp
 
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
-  cors: { origin, credentials: true },
+  cors: {
+    origin: (requestOrigin, callback) => {
+      callback(null, allowedOrigin(requestOrigin));
+    },
+    credentials: true,
+  },
 });
 setIo(io);
 attachSocket(io);

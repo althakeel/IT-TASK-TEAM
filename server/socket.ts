@@ -5,7 +5,7 @@ import { mongoReady } from "./db";
 import { verifyFirebaseToken } from "./firebase";
 import { canViewCard } from "./guards";
 import { HttpError } from "./http";
-import { CardModel, ListModel, UserModel } from "./models";
+import { BoardModel, CardModel, ListModel, UserModel } from "./models";
 import { cardJson, listJson } from "./serialize";
 
 export function attachSocket(io: Server): void {
@@ -54,12 +54,13 @@ export function attachSocket(io: Server): void {
 async function sendBoard(socket: Socket, boardId: string): Promise<void> {
   const user = await UserModel.findById(socket.data.userId);
   if (!user) return;
-  const [lists, retired, allCards] = await Promise.all([
+  const [board, lists, retired, allCards] = await Promise.all([
+    BoardModel.findById(boardId),
     ListModel.find({ boardId, deletedAt: null }).sort({ position: 1 }),
     ListModel.find({ boardId, deletedAt: { $ne: null } }).select("_id"),
     CardModel.find({ boardId, deletedAt: null }).sort({ position: 1 }),
   ]);
-  const cards = allCards.filter((card) => canViewCard(user, card));
+  const cards = allCards.filter((card) => canViewCard(user, card, board));
   for (const list of retired) socket.emit("list:deleted", { listId: String(list._id) });
   for (const list of lists) {
     const id = String(list._id);

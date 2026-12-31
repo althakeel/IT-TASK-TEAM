@@ -27,6 +27,8 @@ type CardDialogProps = {
   onDelete: (cardId: string) => void;
   canDelete: boolean;
   canReview: boolean;
+  canGive: boolean;
+  canManage: boolean;
   locked: boolean;
 };
 
@@ -46,8 +48,11 @@ export function CardDialog({
   onDelete,
   canDelete,
   canReview,
+  canGive,
+  canManage,
   locked,
 }: CardDialogProps) {
+  const [doubtText, setDoubtText] = useState("");
   // Given tasks can be finalised only by the person who gave them; other tasks by the admin.
   const giverHandoff = card.handoff;
   const canFinaliseCard = giverHandoff ? giverHandoff.fromUserId === currentUserId : canReview;
@@ -87,7 +92,12 @@ export function CardDialog({
   const mentionOpen = useRef(false);
   const people = members.filter((member) => member.status === "active" && member.userId);
   const tagPeople = mentionPeople(members);
-  const canEdit = !locked;
+  const canEdit = canManage && !locked;
+  const acceptedMember =
+    !locked &&
+    Boolean(card.handoff && card.handoff.status === "accepted" && card.assigneeIds.includes(currentUserId));
+  const assignedMember = !locked && card.assigneeIds.map(String).includes(currentUserId);
+  const canWork = canEdit || acceptedMember;
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -97,8 +107,9 @@ export function CardDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  async function save(patch: Record<string, unknown>) {
-    if (locked) return null;
+  async function save(patch: Record<string, unknown>, work = false) {
+    const tagging = patch.assigneeIds !== undefined && canReview;
+    if (locked || (!canEdit && !work && !tagging)) return null;
     const clientMutationId = trackMutation();
     try {
       const saved = await api.updateCard(card.id, { ...patch, clientMutationId });
@@ -146,7 +157,17 @@ export function CardDialog({
             <p className="mt-1 text-sm text-[#5e6c84]">
               in list <span className="font-medium text-[#172b4d]">{lists.find((list) => list.id === card.listId)?.title}</span>
               {card.createdAt ? <time dateTime={card.createdAt}> · {formatWhen(card.createdAt)}</time> : null}
-              {canEdit ? <span> · Edit any field below</span> : <span> · This board is closed</span>}
+              {canEdit ? (
+                <span> · You can edit</span>
+              ) : assignedMember && card.handoff?.status === "pending_accept" ? (
+                <span> · Accept this task first</span>
+              ) : assignedMember ? (
+                <span> · You got this task</span>
+              ) : acceptedMember ? (
+                <span> · You accepted this task</span>
+              ) : (
+                <span> · View only</span>
+              )}
             </p>
 
             <section className="mt-5">
@@ -253,7 +274,7 @@ export function CardDialog({
                 <h3 className="text-sm font-semibold">Time worked</h3>
                 <span className="text-sm font-medium text-[#172b4d]">{formatMinutes(timeTotal)}</span>
               </div>
-              {canEdit ? (
+              {canWork ? (
                 <div className="rounded-lg border border-[#dfe1e6] bg-white p-3">
                   <p className="mb-2 text-xs text-[#5e6c84]">Tap a button to add time quickly.</p>
                   <div className="flex flex-wrap gap-2">
@@ -421,11 +442,14 @@ export function CardDialog({
                       <input
                         type="checkbox"
                         checked={item.done}
-                        disabled={!canEdit}
+                        disabled={!canWork}
                         onChange={() =>
-                          void save({
-                            checklist: card.checklist.map((entry) => (entry.id === item.id ? { ...entry, done: !entry.done } : entry)),
-                          })
+                          void save(
+                            {
+                              checklist: card.checklist.map((entry) => (entry.id === item.id ? { ...entry, done: !entry.done } : entry)),
+                            },
+                            true,
+                          )
                         }
                         className="mt-1"
                       />
@@ -487,7 +511,7 @@ export function CardDialog({
                         ? "Approved. Only the person who gave this task can mark it finalised after checking."
                         : "Approved by the admin. Only the admin can mark it finalised after checking."
                       : card.approval === "pending"
-                        ? "Waiting for the admin. Only tagged members can see it until it is approved."
+                        ? "Waiting for the super admin. Approve this task first, then choose who will do it."
                         : "The admin rejected this. Only tagged members can see it."}
                 </p>
                 <div className="mt-3 flex flex-wrap gap-2">
@@ -567,9 +591,11 @@ export function CardDialog({
               {!card.handoff ? (
                 <div className="mt-2">
                   <p className="text-sm text-[#5e6c84]">
-                    Tag member(s) in the sidebar, then click below to formally give them this task. They will get an email to approve it and set their timeline.
+                    {canGive
+                      ? "Tag member(s) in the sidebar, then click below to formally give them this task. They will get an email to accept it and choose their time."
+                      : "Only a manager or the super admin can give this task."}
                   </p>
-                  {!locked ? (
+                  {canGive && !locked ? (
                     <button
                       type="button"
                       disabled={handoffBusy || card.assigneeIds.length === 0}
@@ -601,7 +627,7 @@ export function CardDialog({
                   {card.handoff.status === "pending_accept" ? (
                     card.assigneeIds.includes(currentUserId) || canReview ? (
                       <div className="rounded-md bg-[#f7f8f9] p-2.5">
-                        <p className="text-xs font-medium text-[#44546f]">Approve this task and choose your timeline:</p>
+                        <p className="text-xs font-medium text-[#44546f]">Accept this task and choose your time:</p>
                         <div className="mt-2 flex flex-wrap items-center gap-2">
                           <input
                             type="datetime-local"
@@ -635,15 +661,40 @@ export function CardDialog({
                             }}
                             className="rounded-md bg-[#1f845a] px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40"
                           >
-                            Approve & set timeline
+                            Accept & choose time
                           </button>
                         </div>
                       </div>
                     ) : (
-                      <p className="text-[#5e6c84]">Waiting for the chosen member to approve and set their timeline.</p>
+                      <p className="text-[#5e6c84]">Waiting for the member to accept and choose their time.</p>
                     )
                   ) : null}
 
+                  {card.handoff && card.assigneeIds.includes(currentUserId) && !locked ? (
+                    <form
+                      className="rounded-md bg-[#fff7d6] p-2.5"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const admin = members.find((member) => member.role === "owner" && member.userId);
+                        const text = doubtText.trim();
+                        if (!text || !admin?.userId) return;
+                        const mention = `@${admin.name || admin.email}`;
+                        void sendMessage("chat", `${mention} ${text}`, null, [admin.userId]).then(() => setDoubtText(""));
+                      }}
+                    >
+                      <p className="text-xs font-medium text-[#7f5f01]">Confused or have a doubt? Mention the super admin and write it here.</p>
+                      <textarea
+                        value={doubtText}
+                        onChange={(event) => setDoubtText(event.target.value)}
+                        rows={2}
+                        placeholder="Write your doubt for the super admin"
+                        className="mt-2 w-full resize-none rounded-md border border-[#dfe1e6] bg-white px-2.5 py-1.5 text-sm"
+                      />
+                      <button type="submit" disabled={!doubtText.trim()} className="mt-2 rounded-md bg-[#0c66e4] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40">
+                        Send to super admin
+                      </button>
+                    </form>
+                  ) : null}
                   {card.handoff.status === "accepted" && (card.assigneeIds.includes(currentUserId) || canReview) && !locked ? (
                     <div className="flex flex-wrap items-center gap-2">
                       <button
@@ -660,14 +711,14 @@ export function CardDialog({
                         onClick={() => setAppealOpen((open) => !open)}
                         className="rounded-md bg-[#091e420f] px-3 py-1.5 text-sm font-medium text-[#172b4d]"
                       >
-                        Appeal to increase timeline
+                        Need more time? Appeal
                       </button>
                     </div>
                   ) : null}
 
                   {appealOpen && card.handoff.status === "accepted" && !locked ? (
                     <div className="rounded-md border border-[#dfe1e6] bg-[#f7f8f9] p-3">
-                      <p className="text-xs font-semibold text-[#44546f]">Request a new timeline</p>
+                      <p className="text-xs font-semibold text-[#44546f]">Ask for more time</p>
                       <div className="mt-2 flex flex-col gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <label className="text-xs text-[#5e6c84]">
@@ -800,7 +851,10 @@ export function CardDialog({
                 <p className="mt-2 text-xs text-[#5e6c84]">Created {card.createdAt ? formatWhen(card.createdAt) : "earlier"}.</p>
               ) : (
                 <ul className="mt-2 max-h-48 space-y-1.5 overflow-y-auto text-xs">
-                  {[...(card.history || [])].reverse().map((entry) => (
+                  {[...(card.history || [])]
+                    .filter((entry) => canReview || !/request/i.test(entry.action))
+                    .reverse()
+                    .map((entry) => (
                     <li key={entry.id} className="rounded bg-[#f7f8f9] px-2.5 py-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-semibold text-[#172b4d]">
@@ -943,26 +997,32 @@ export function CardDialog({
               Close
             </button>
             <SideBlock title="People">
+              {canReview && (card.approval === "pending" || card.approval === "rejected") ? (
+                <p className="mb-2 text-xs text-[#5e6c84]">Approve this task first. Then choose who will do it.</p>
+              ) : canReview && card.assigneeIds.length === 0 ? (
+                <p className="mb-2 text-xs text-[#5e6c84]">Choose who will do this task.</p>
+              ) : null}
               {people.length === 0 ? (
                 <p className="text-xs text-[#5e6c84]">Invite someone and wait until they sign in. Then you can tag them here.</p>
               ) : (
                 <div className="flex flex-col gap-2">
                   {people.map((member) => {
-                    const canTag = member.role === "member";
-                    const selected = card.assigneeIds.includes(member.userId || "");
-                    const givenLocked = Boolean(card.handoff) && !canReview && card.handoff?.fromUserId !== currentUserId;
+                    const waitingApproval = card.approval === "pending" || card.approval === "rejected";
+                    const canTag = canReview && member.role !== "owner" && !waitingApproval;
+                    const selected = card.assigneeIds.map(String).includes(String(member.userId || ""));
+                    const givenLocked = !canReview || waitingApproval;
                     const label = member.name || member.email;
                     return (
                       <button
                         key={member.id}
                         type="button"
                         disabled={locked || !canTag || givenLocked}
-                        title={givenLocked ? "Only the person who gave this task can change members" : label}
+                        title={waitingApproval ? "Approve this task first, then choose who will do it" : givenLocked ? "Only the super admin can choose who will do this task" : label}
                         onClick={() => {
                           if (!canTag || givenLocked) return;
                           const assigneeIds = selected
-                            ? card.assigneeIds.filter((id) => id !== member.userId)
-                            : [...card.assigneeIds, member.userId as string];
+                            ? card.assigneeIds.filter((id) => String(id) !== String(member.userId))
+                            : [...card.assigneeIds.map(String), String(member.userId)];
                           void save({ assigneeIds });
                         }}
                         className={cx(
@@ -981,7 +1041,9 @@ export function CardDialog({
                               ? givenLocked
                                 ? "Given to this card"
                                 : "Tagged on this card"
-                              : givenLocked
+                              : waitingApproval
+                                ? "Approve first"
+                                : givenLocked
                                 ? "Locked · given task"
                                 : canTag
                                   ? "Click to tag"
@@ -1060,13 +1122,13 @@ export function CardDialog({
             <SideBlock title="List">
               <select
                 value={card.listId}
-                disabled={!canEdit}
+                disabled={!canWork}
                 onChange={(event) => {
                   const listId = event.target.value;
                   const dest = lists.find((list) => list.id === listId);
                   const others = dest?.cards.filter((item) => item.id !== card.id) || [];
                   const position = positionBetween(others.at(-1)?.position ?? null, null);
-                  void save({ listId, position });
+                  void save({ listId, position }, true);
                 }}
                 className="w-full rounded-md border border-[#dfe1e6] bg-white px-2 py-1.5 text-sm disabled:opacity-50"
               >
@@ -1077,7 +1139,7 @@ export function CardDialog({
                 ))}
               </select>
             </SideBlock>
-            {locked ? null : (
+            {canEdit ? (
               <SideBlock title="Copy">
                 <select
                   value={copyListId}
@@ -1099,8 +1161,8 @@ export function CardDialog({
                   {copying ? "Copying..." : "Copy card"}
                 </button>
               </SideBlock>
-            )}
-            {locked ? null : (
+            ) : null}
+            {canWork ? (
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
@@ -1109,7 +1171,7 @@ export function CardDialog({
             >
               {uploading ? "Uploading..." : "Attach image or video"}
             </button>
-            )}
+            ) : null}
             <input
               ref={fileRef}
               type="file"
@@ -1164,7 +1226,7 @@ export function CardDialog({
   );
 
   async function addTime(minutes: number) {
-    if (!canEdit || timeBusy) return false;
+    if (!canWork || timeBusy) return false;
     setTimeBusy(true);
     setError(null);
     try {
@@ -1208,7 +1270,7 @@ export function CardDialog({
   }
 
   async function copyCard() {
-    if (locked || copying) return;
+    if (!canEdit || copying) return;
     setCopying(true);
     setError(null);
     const clientMutationId = trackMutation();
@@ -1239,7 +1301,12 @@ export function CardDialog({
     }
   }
 
-  async function sendMessage(channel: "comment" | "chat", raw: string, image: { url: string; fileId: string; name: string } | null) {
+  async function sendMessage(
+    channel: "comment" | "chat",
+    raw: string,
+    image: { url: string; fileId: string; name: string } | null,
+    extraMentionIds: string[] = [],
+  ) {
     const text = raw.trim();
     if (!text && !image) return;
     const clientMutationId = trackMutation();
@@ -1248,7 +1315,7 @@ export function CardDialog({
         text,
         clientMutationId,
         channel,
-        mentionIds: mentionIdsIn(text, tagPeople),
+        mentionIds: [...new Set([...mentionIdsIn(text, tagPeople), ...extraMentionIds])],
         imageUrl: image?.url,
         imageFileId: image?.fileId,
         imageName: image?.name,

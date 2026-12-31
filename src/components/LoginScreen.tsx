@@ -128,7 +128,7 @@ export function LoginScreen() {
 function ServiceStatus({ health }: { health: HealthResponse | null | undefined }) {
   if (health === undefined) return null;
   if (health === null) {
-    return <p className="mt-6 text-xs text-[#5e6c84]">API is not running. Start the app with npm run dev.</p>;
+    return <p className="mt-6 text-xs text-[#5e6c84]">API is not running. Start the app with npm run dev, then reload.</p>;
   }
   const items = [
     ["Database", health.mongo],

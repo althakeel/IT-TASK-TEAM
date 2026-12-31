@@ -67,7 +67,7 @@ export function ViewMenu({
         className="inline-flex items-center gap-2 rounded-md bg-white px-3 py-1 text-sm font-medium text-[#172b4d]"
       >
         <LayoutIcon id={current.id} />
-        {current.label}
+        View
       </button>
       {open ? (
         <>

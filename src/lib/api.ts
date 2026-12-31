@@ -4,6 +4,7 @@ import type {
   BoardSummary,
   Card,
   Comment,
+  EmergencyShift,
   HealthResponse,
   ImageKitAuth,
   KpiReport,
@@ -45,7 +46,7 @@ export async function request<T>(path: string, method = "GET", body?: unknown): 
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new ApiError(0, "Cannot reach the API. Start it with npm run dev.");
+    throw new ApiError(0, "Cannot reach the API. Make sure the API is running.");
   }
   const data = (await response.json().catch(() => ({}))) as { error?: string };
   if (!response.ok) throw new ApiError(response.status, data.error || "Request failed.");
@@ -76,20 +77,22 @@ export const api = {
   deleteWorkspace: (id: string) => request<{ ok: true }>(`/api/workspaces/${id}`, "DELETE"),
   trash: () => request<TrashItem[]>("/api/trash"),
   restoreTrash: (kind: TrashKind, id: string) => request<{ ok: true }>(`/api/trash/${kind}/${id}/restore`, "POST", {}),
-  invite: (workspaceId: string, email: string, role: "admin" | "member") =>
-    request<Membership & { emailSent?: boolean }>(`/api/workspaces/${workspaceId}/invites`, "POST", { email, role }),
-  setRole: (workspaceId: string, membershipId: string, role: "admin" | "member") =>
+  invite: (workspaceId: string, email: string, role: "admin" | "member", boardId?: string) =>
+    request<Membership & { emailSent?: boolean }>(`/api/workspaces/${workspaceId}/invites`, "POST", { email, role, boardId }),
+  setRole: (workspaceId: string, membershipId: string, role: "manager" | "member") =>
     request<Membership>(`/api/workspaces/${workspaceId}/members/${membershipId}`, "PATCH", { role }),
   removeMember: (workspaceId: string, membershipId: string) =>
     request<{ ok: true }>(`/api/workspaces/${workspaceId}/members/${membershipId}`, "DELETE"),
   invitePreview: (token: string) => request<InvitePreview & { matchesAccount: boolean }>(`/api/invites/${token}`),
   acceptInvite: (token: string) =>
     request<{ workspaceId: string; workspaceName: string }>(`/api/invites/${token}/accept`, "POST", {}),
-  createBoard: (workspaceId: string, title: string, background: string, backgroundImage = "") =>
-    request<BoardSummary>(`/api/workspaces/${workspaceId}/boards`, "POST", { title, background, backgroundImage }),
+  createBoard: (workspaceId: string, title: string, background: string, backgroundImage = "", memberIds: string[] = [], viewerIds: string[] = [], managerIds: string[] = []) =>
+    request<BoardSummary>(`/api/workspaces/${workspaceId}/boards`, "POST", { title, background, backgroundImage, memberIds, viewerIds, managerIds }),
   board: (id: string) => request<BoardDetail>(`/api/boards/${id}`),
-  updateBoard: (id: string, patch: { title?: string; background?: string; backgroundImage?: string; description?: string; closed?: boolean }) =>
+  updateBoard: (id: string, patch: { title?: string; background?: string; backgroundImage?: string; description?: string; closed?: boolean; memberIds?: string[]; viewerIds?: string[]; managerIds?: string[] }) =>
     request<BoardSummary>(`/api/boards/${id}`, "PATCH", patch),
+  logEmergency: (boardId: string, body: { fromWhom: string; note: string; startedAt: string; minutes: number }) =>
+    request<{ shifted: EmergencyShift[]; cards: Card[] }>(`/api/boards/${boardId}/emergency`, "POST", body),
   myTasks: () => request<MentionedTask[]>("/api/me/tasks"),
   notifications: () => request<AppNotification[]>("/api/notifications"),
   readNotification: (id: string) => request<AppNotification>(`/api/notifications/${id}/read`, "POST", {}),
@@ -101,8 +104,8 @@ export const api = {
     request<Omit<List, "cards">>(`/api/lists/${listId}`, "PATCH", patch),
   deleteList: (listId: string, clientMutationId: string) =>
     request<{ ok: true }>(`/api/lists/${listId}`, "DELETE", { clientMutationId }),
-  createCard: (listId: string, title: string, clientMutationId: string) =>
-    request<Card>(`/api/lists/${listId}/cards`, "POST", { title, clientMutationId }),
+  createCard: (listId: string, title: string, clientMutationId: string, assigneeIds: string[] = []) =>
+    request<Card>(`/api/lists/${listId}/cards`, "POST", { title, clientMutationId, assigneeIds }),
   giveTask: (
     listId: string,
     body: {
@@ -127,6 +130,10 @@ export const api = {
   ) => request<Card>(`/api/cards/${cardId}/handoff`, "POST", body),
   reviewCard: (cardId: string, decision: "approved" | "rejected" | "finalized") =>
     request<Card>(`/api/cards/${cardId}/approval`, "POST", { decision }),
+  requestCardChange: (cardId: string, body: { note: string }) =>
+    request<Card>(`/api/cards/${cardId}/change-request`, "POST", body),
+  reviewCardChange: (cardId: string, decision: "approved" | "rejected") =>
+    request<Card>(`/api/cards/${cardId}/change-request/review`, "POST", { decision }),
   addTime: (cardId: string, minutes: number, note = "") =>
     request<Card>(`/api/cards/${cardId}/time`, "POST", { minutes, note }),
   deleteTime: (cardId: string, logId: string) => request<Card>(`/api/cards/${cardId}/time/${logId}`, "DELETE"),

@@ -1,4 +1,4 @@
-export type Role = "owner" | "admin" | "member";
+export type Role = "owner" | "admin" | "manager" | "member";
 export type MembershipStatus = "pending" | "active";
 export type AttachmentType = "image" | "video";
 
@@ -31,6 +31,9 @@ export type BoardSummary = {
   description: string;
   closed: boolean;
   createdAt: string;
+  memberIds: string[];
+  viewerIds: string[];
+  managerIds: string[];
 };
 
 export type KpiStatus = "onTime" | "late" | "overdue" | "open";
@@ -156,6 +159,20 @@ export type TaskHandoff = {
   appeal: TimelineAppeal | null;
 };
 
+export type CardChangeRequest = {
+  note: string;
+  title: string;
+  description: string;
+  suggestions: string;
+  checklistItems: string[];
+  linkTitle: string;
+  linkUrl: string;
+  status: "pending" | "approved" | "rejected";
+  requestedBy: string;
+  requestedByName: string;
+  requestedAt: string;
+};
+
 export type CardHistoryEvent = {
   id: string;
   action: string;
@@ -185,6 +202,7 @@ export type Card = {
   createdAt: string;
   approval: "pending" | "approved" | "rejected" | "finalized" | null;
   handoff: TaskHandoff | null;
+  changeRequest: CardChangeRequest | null;
   location: string;
 };
 
@@ -210,11 +228,31 @@ export type Comment = {
   createdAt: string;
 };
 
+export type EmergencyShift = {
+  cardId: string;
+  title: string;
+  fromDue: string;
+  toDue: string;
+};
+
+export type EmergencyLog = {
+  id: string;
+  userId: string;
+  userName: string;
+  fromWhom: string;
+  note: string;
+  startedAt: string;
+  minutes: number;
+  createdAt: string;
+  shifted: EmergencyShift[];
+};
+
 export type BoardDetail = {
   board: BoardSummary;
   lists: List[];
   members: Membership[];
   role: Role;
+  emergencyLogs: EmergencyLog[];
 };
 
 export type WorkspaceDetail = {

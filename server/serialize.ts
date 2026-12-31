@@ -1,5 +1,5 @@
 import { isAdminEmail } from "./admin";
-import type { BoardSummary, Card, Comment, List, Membership, Role, User } from "../shared/types";
+import type { BoardSummary, Card, Comment, EmergencyLog, List, Membership, Role, User } from "../shared/types";
 import type { BoardDoc, CardDoc, CommentDoc, ListDoc, MembershipDoc, UserDoc } from "./models";
 import { MembershipModel, UserModel } from "./models";
 
@@ -29,7 +29,29 @@ export function boardJson(board: BoardDoc): BoardSummary {
     description: board.description || "",
     closed: Boolean(board.closed),
     createdAt: iso(board.get("createdAt")),
+    memberIds: (board.memberIds || []).map((id) => String(id)),
+    viewerIds: (board.viewerIds || []).map((id) => String(id)),
+    managerIds: (board.managerIds || []).map((id) => String(id)),
   };
+}
+
+export function emergencyLogsJson(board: BoardDoc): EmergencyLog[] {
+  return (board.emergencyLogs || []).map((entry) => ({
+    id: String(entry.id),
+    userId: String(entry.userId),
+    userName: entry.userName || "Member",
+    fromWhom: entry.fromWhom || "",
+    note: entry.note || "",
+    startedAt: entry.startedAt || "",
+    minutes: Number(entry.minutes) || 0,
+    createdAt: entry.createdAt || "",
+    shifted: (entry.shifted || []).map((item) => ({
+      cardId: String(item.cardId),
+      title: item.title || "",
+      fromDue: item.fromDue || "",
+      toDue: item.toDue || "",
+    })),
+  }));
 }
 
 export function listJson(list: ListDoc, cards: Card[] = []): List {
@@ -129,6 +151,24 @@ export function cardJson(card: CardDoc): Card {
       : null,
     location: card.location || "",
     suggestions: card.suggestions || "",
+    changeRequest: card.changeRequest
+      ? {
+          note: card.changeRequest.note || "",
+          title: card.changeRequest.title || "",
+          description: card.changeRequest.description || "",
+          suggestions: card.changeRequest.suggestions || "",
+          checklistItems: card.changeRequest.checklistItems || [],
+          linkTitle: card.changeRequest.linkTitle || "",
+          linkUrl: card.changeRequest.linkUrl || "",
+          status:
+            card.changeRequest.status === "approved" || card.changeRequest.status === "rejected"
+              ? card.changeRequest.status
+              : "pending",
+          requestedBy: String(card.changeRequest.requestedBy),
+          requestedByName: card.changeRequest.requestedByName || "Member",
+          requestedAt: card.changeRequest.requestedAt,
+        }
+      : null,
   };
 }
 
