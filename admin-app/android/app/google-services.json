@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "995321721484",
+    "project_id": "it-team-11f9a",
+    "storage_bucket": "it-team-11f9a.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:995321721484:android:07b7f7de902506a5f601a9",
+        "android_client_info": {
+          "package_name": "com.althakeel.task_admin"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "995321721484-opuo70229pddv0t8a48leeepnbitoo2l.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA7lioXbmAH-hGjLrlJq4d0Ilfw9BDNBHk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "995321721484-opuo70229pddv0t8a48leeepnbitoo2l.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
